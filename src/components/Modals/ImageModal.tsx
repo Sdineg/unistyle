@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Modal } from '../UI/Modal';
-import { Upload, Image as ImageIcon, Check, Copy } from 'lucide-react';
+import { ProjectAssetItem } from '../../types/document';
+import { apiDeleteAsset, apiFetchAssetBlobUrl, apiUploadProjectImage } from '../../api/client';
+import { Upload, Image as ImageIcon, Check, Trash2, Loader2 } from 'lucide-react';
 
 export interface StoredImage {
   id: string;
@@ -16,7 +18,35 @@ interface ImageModalProps {
   onInsert: (markdownImage: string) => void;
   storedImages: StoredImage[];
   onAddStoredImage: (img: StoredImage) => void;
+  activeProjectId: string | null;
+  serverAssets: ProjectAssetItem[];
+  onAssetsChanged?: () => void;
 }
+
+const ServerAssetThumb: React.FC<{ assetId: string; alt: string }> = ({ assetId, alt }) => {
+  const [url, setUrl] = useState<string>('');
+  useEffect(() => {
+    let active = true;
+    let objUrl: string | null = null;
+    apiFetchAssetBlobUrl(assetId)
+      .then((u) => {
+        if (!active) {
+          URL.revokeObjectURL(u);
+          return;
+        }
+        objUrl = u;
+        setUrl(u);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (objUrl) URL.revokeObjectURL(objUrl);
+    };
+  }, [assetId]);
+
+  if (!url) return <div className="w-full h-24 bg-subtle rounded-lg animate-pulse" />;
+  return <img src={url} alt={alt} className="w-full h-24 object-cover rounded-lg border border-line" />;
+};
 
 export const ImageModal: React.FC<ImageModalProps> = ({
   isOpen,
@@ -24,39 +54,56 @@ export const ImageModal: React.FC<ImageModalProps> = ({
   onInsert,
   storedImages,
   onAddStoredImage,
+  activeProjectId,
+  serverAssets,
+  onAssetsChanged,
 }) => {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string>('');
   const [caption, setCaption] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'upload' | 'gallery'>('upload');
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const imageAssets = serverAssets.filter((a) => a.asset_type === 'image');
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
       setSelectedFile(file);
+      setError(null);
       if (!caption) {
-        // default caption from file name without extension
-        const cleanName = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]/g, ' ');
+        const cleanName = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ');
         setCaption(cleanName.charAt(0).toUpperCase() + cleanName.slice(1));
       }
-
       const reader = new FileReader();
-      reader.onload = (event) => {
-        setPreviewUrl(event.target?.result as string);
-      };
+      reader.onload = (event) => setPreviewUrl(event.target?.result as string);
       reader.readAsDataURL(file);
     }
   };
 
-  const handleInsertNew = () => {
-    if (!previewUrl) return;
+  const handleInsertNew = async () => {
+    if (!selectedFile && !previewUrl) return;
+    let cleanCaption = caption.trim().replace(/\.+$/, '');
+    if (!cleanCaption) cleanCaption = 'Иллюстрационный материал';
 
-    let cleanCaption = caption.trim();
-    if (cleanCaption.endsWith('.')) {
-      cleanCaption = cleanCaption.replace(/\.+$/, '');
-    }
-    if (!cleanCaption) {
-      cleanCaption = 'Иллюстрационный материал';
+    if (activeProjectId && selectedFile) {
+      setUploading(true);
+      setError(null);
+      try {
+        const created = await apiUploadProjectImage(activeProjectId, selectedFile, cleanCaption);
+        onAssetsChanged?.();
+        onInsert(`\n![${created.caption || cleanCaption}](asset://${created.id})\n`);
+        setSelectedFile(null);
+        setPreviewUrl('');
+        setCaption('');
+        onClose();
+      } catch (err: any) {
+        setError(err.message || 'Ошибка загрузки изображения');
+      } finally {
+        setUploading(false);
+      }
+      return;
     }
 
     const newImg: StoredImage = {
@@ -66,35 +113,41 @@ export const ImageModal: React.FC<ImageModalProps> = ({
       caption: cleanCaption,
       date: new Date().toLocaleTimeString(),
     };
-
     onAddStoredImage(newImg);
     onInsert(`\n![${cleanCaption}](${previewUrl})\n`);
     onClose();
   };
 
-  const handleInsertExisting = (img: StoredImage) => {
-    onInsert(`\n![${img.caption}](${img.dataUrl})\n`);
-    onClose();
+  const handleDeleteServerAsset = async (assetId: string) => {
+    try {
+      await apiDeleteAsset(assetId);
+      onAssetsChanged?.();
+    } catch (err: any) {
+      setError(err.message || 'Ошибка удаления');
+    }
   };
 
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="Изображения и иллюстрации"
-      subtitle="Загрузите рисунок для автоматической вставки и нумерации по ГОСТ 7.32"
+      title="Изображения проекта (СТО п. 6.1)"
+      subtitle={
+        activeProjectId
+          ? 'Загружается на сервер проекта и вставляется в текст по короткой ссылке asset://'
+          : 'Локальная загрузка (для сохранения файлов на сервере войдите в личный кабинет)'
+      }
       maxWidth="xl"
     >
       <div className="space-y-4">
-        {/* Tabs */}
-        <div className="flex border-b border-slate-800">
+        <div className="flex border-b border-line">
           <button
             type="button"
             onClick={() => setActiveTab('upload')}
-            className={`pb-2.5 px-4 text-xs font-semibold border-b-2 transition-all ${
+            className={`pb-2.5 px-4 text-xs font-bold border-b-2 transition-all ${
               activeTab === 'upload'
-                ? 'border-brand-500 text-brand-400'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+                ? 'border-brand-600 text-brand-700'
+                : 'border-transparent text-muted hover:text-ink'
             }`}
           >
             Загрузить новое
@@ -102,117 +155,143 @@ export const ImageModal: React.FC<ImageModalProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('gallery')}
-            className={`pb-2.5 px-4 text-xs font-semibold border-b-2 transition-all flex items-center gap-1.5 ${
+            className={`pb-2.5 px-4 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 ${
               activeTab === 'gallery'
-                ? 'border-brand-500 text-brand-400'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+                ? 'border-brand-600 text-brand-700'
+                : 'border-transparent text-muted hover:text-ink'
             }`}
           >
-            Галерея проекта ({storedImages.length})
+            Галерея проекта
+            <span className="px-1.5 py-0.5 rounded-full bg-subtle text-ink text-[10px]">
+              {activeProjectId ? imageAssets.length : storedImages.length}
+            </span>
           </button>
         </div>
 
+        {error && (
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700">
+            {error}
+          </div>
+        )}
+
         {activeTab === 'upload' ? (
           <div className="space-y-4">
-            {/* File dropzone */}
-            <div className="border-2 border-dashed border-slate-700 hover:border-brand-500/80 rounded-xl p-6 text-center transition-colors bg-slate-800/30">
+            <div className="border-2 border-dashed border-line hover:border-brand-500 rounded-xl p-6 text-center transition-colors bg-canvas/50">
               <input
                 type="file"
-                id="file-upload"
-                accept="image/*"
+                id="sto-img-upload"
+                accept="image/png,image/jpeg,image/webp,image/svg+xml"
                 onChange={handleFileChange}
                 className="hidden"
               />
-              <label
-                htmlFor="file-upload"
-                className="cursor-pointer flex flex-col items-center justify-center space-y-2"
-              >
-                <div className="w-12 h-12 rounded-full bg-brand-500/10 text-brand-400 flex items-center justify-center mb-1">
-                  <Upload className="w-6 h-6" />
+              <label htmlFor="sto-img-upload" className="cursor-pointer flex flex-col items-center gap-2">
+                {previewUrl ? (
+                  <img src={previewUrl} alt="Превью" className="max-h-44 rounded-lg border border-line" />
+                ) : (
+                  <div className="w-11 h-11 rounded-full bg-brand-50 text-brand-600 border border-brand-200 flex items-center justify-center">
+                    <Upload className="w-5 h-5" />
+                  </div>
+                )}
+                <div className="text-xs font-bold text-ink">
+                  {selectedFile ? selectedFile.name : 'Нажмите для выбора изображения (PNG, JPG, WebP, SVG)'}
                 </div>
-                <div className="text-sm font-medium text-slate-200">
-                  {selectedFile ? selectedFile.name : 'Нажмите для выбора файла или перетащите сюда'}
-                </div>
-                <p className="text-xs text-slate-400">
-                  Поддерживаются форматы PNG, JPG, SVG, WebP, GIF
-                </p>
               </label>
             </div>
 
-            {/* Caption */}
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Подрисуночная подпись (без точки в конце):
+              <label className="block text-xs font-semibold text-ink mb-1">
+                Подрисуночная подпись (без точки на конце, СТО п. 6.1.8):
               </label>
               <input
                 type="text"
                 value={caption}
                 onChange={(e) => setCaption(e.target.value)}
-                placeholder="Например: Схема архитектуры модулей системы"
-                className="w-full px-3.5 py-2 bg-slate-800/80 border border-slate-700 rounded-lg text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent"
+                placeholder="Например: Архитектурная схема системы"
+                className="w-full px-3.5 py-2 bg-canvas border border-line rounded-xl text-xs text-ink focus:outline-none focus:ring-2 focus:ring-brand-500/30"
               />
             </div>
 
-            {/* Preview */}
-            {previewUrl && (
-              <div className="p-3 bg-slate-950 rounded-xl border border-slate-800">
-                <div className="text-xs text-slate-400 mb-2">Предпросмотр:</div>
-                <div className="flex flex-col items-center justify-center bg-white p-4 rounded-lg">
-                  <img
-                    src={previewUrl}
-                    alt="Предпросмотр"
-                    className="max-h-48 object-contain rounded"
-                  />
-                  <div className="mt-2 text-xs font-gost text-slate-900 text-center font-medium">
-                    Рисунок N – {caption || 'Название рисунка'}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <div className="flex justify-end gap-3 pt-3 border-t border-slate-800">
+            <div className="flex justify-end gap-2.5 pt-2 border-t border-line">
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-sm font-medium transition-colors"
+                className="px-4 py-2 bg-subtle hover:bg-line text-ink rounded-xl text-xs font-semibold"
               >
                 Отмена
               </button>
               <button
                 type="button"
+                disabled={!previewUrl || uploading}
                 onClick={handleInsertNew}
-                disabled={!previewUrl}
-                className="px-5 py-2 bg-gradient-to-r from-brand-600 to-brand-500 hover:from-brand-500 hover:to-brand-400 disabled:opacity-50 text-white rounded-xl text-sm font-semibold shadow-lg shadow-brand-500/25 flex items-center gap-2 transition-all"
+                className="px-5 py-2 bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
               >
-                <Check className="w-4 h-4" /> Вставить рисунок
+                {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                {activeProjectId ? 'Сохранить в проект и вставить' : 'Вставить рисунок'}
               </button>
             </div>
           </div>
         ) : (
-          <div className="space-y-3">
-            {storedImages.length === 0 ? (
-              <div className="text-center py-8 text-slate-400 text-xs">
-                Пока нет сохраненных изображений. Загрузите первое изображение во вкладке «Загрузить новое».
+          <div className="max-h-80 overflow-y-auto">
+            {activeProjectId ? (
+              imageAssets.length === 0 ? (
+                <div className="py-10 text-center text-xs text-muted">
+                  В этом проекте пока нет сохранённых изображений.
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {imageAssets.map((asset) => (
+                    <div
+                      key={asset.id}
+                      className="bg-canvas border border-line rounded-xl p-2 flex flex-col gap-2"
+                    >
+                      <ServerAssetThumb assetId={asset.id} alt={asset.caption || asset.original_filename} />
+                      <div className="text-[11px] font-semibold text-ink truncate">
+                        {asset.caption || asset.original_filename}
+                      </div>
+                      <div className="flex items-center justify-between gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onInsert(`\n![${asset.caption || 'Иллюстрация'}](asset://${asset.id})\n`);
+                            onClose();
+                          }}
+                          className="flex-1 py-1 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-[11px] font-semibold"
+                        >
+                          Вставить
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteServerAsset(asset.id)}
+                          className="p-1 text-muted hover:text-rose-600 rounded-lg"
+                          title="Удалить из проекта"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : storedImages.length === 0 ? (
+              <div className="py-10 text-center text-xs text-muted flex flex-col items-center gap-2">
+                <ImageIcon className="w-8 h-8 text-muted/40" />
+                <span>Локальная галерея пуста</span>
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-3 max-h-80 overflow-y-auto p-1">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 {storedImages.map((img) => (
-                  <div
-                    key={img.id}
-                    className="p-3 bg-slate-800/60 border border-slate-700 rounded-xl flex flex-col justify-between hover:border-brand-500 transition-colors group"
-                  >
-                    <div className="h-28 bg-white/90 rounded flex items-center justify-center p-2 mb-2 overflow-hidden">
-                      <img src={img.dataUrl} alt={img.caption} className="max-h-full object-contain" />
-                    </div>
-                    <div className="text-xs font-medium text-slate-200 truncate mb-1">
-                      {img.caption}
-                    </div>
+                  <div key={img.id} className="bg-canvas border border-line rounded-xl p-2 flex flex-col gap-2">
+                    <img src={img.dataUrl} alt={img.caption} className="w-full h-24 object-cover rounded-lg" />
+                    <div className="text-[11px] font-semibold text-ink truncate">{img.caption}</div>
                     <button
                       type="button"
-                      onClick={() => handleInsertExisting(img)}
-                      className="w-full mt-1 py-1.5 bg-brand-600/80 hover:bg-brand-600 text-white rounded-lg text-xs font-medium flex items-center justify-center gap-1 transition-colors"
+                      onClick={() => {
+                        onInsert(`\n![${img.caption}](${img.dataUrl})\n`);
+                        onClose();
+                      }}
+                      className="py-1 bg-brand-600 text-white rounded-lg text-[11px] font-semibold"
                     >
-                      <Check className="w-3.5 h-3.5" /> Вставить в документ
+                      Вставить
                     </button>
                   </div>
                 ))}

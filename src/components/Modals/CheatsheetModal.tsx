@@ -1,6 +1,6 @@
 import React from 'react';
 import { Modal } from '../UI/Modal';
-import { BookOpen, Copy, Check } from 'lucide-react';
+import { Copy, Check } from 'lucide-react';
 
 interface CheatsheetModalProps {
   isOpen: boolean;
@@ -17,48 +17,43 @@ export const CheatsheetModal: React.FC<CheatsheetModalProps> = ({
 
   const SNIPPETS = [
     {
-      title: 'Структурные элементы',
-      desc: 'Введение, Заключение, Содержание (пишутся ПРОПИСНЫМИ, без номеров)',
+      title: 'Структурные элементы (СТО п. 4.1.2)',
+      desc: 'РЕФЕРАТ, СОДЕРЖАНИЕ, ВВЕДЕНИЕ, ЗАКЛЮЧЕНИЕ — прописными по центру без номера и точки',
       code: '# ВВЕДЕНИЕ\n\nТекст введения...\n\n# ЗАКЛЮЧЕНИЕ\n\nТекст заключения...',
     },
     {
-      title: 'Нумерованные разделы и подразделы',
-      desc: 'Автоматическая нумерация по ГОСТ (1, 1.1, 1.1.1 без точек на конце)',
+      title: 'Разделы и подразделы (СТО п. 4.1.4–4.1.7)',
+      desc: 'Сквозная нумерация 1, 1.1, 1.1.1 без точек в конце заголовков',
       code: '# 1 НАЗВАНИЕ РАЗДЕЛА\n\n## 1.1 Название подраздела\n\n### 1.1.1 Название пункта',
     },
     {
-      title: 'Таблица из CSV (с ширинами и размером шрифта)',
-      desc: 'Импорт из Excel: запятые, заголовок и настраиваемый кегль',
-      code: ':::table [title="Сравнительные результаты", widths="30%,35%,35%", size="12"]\nПоказатель, Метод 1, Метод 2\nСкорость (мс), 120, 85\nПамять (МБ), 32, 24\n:::',
+      title: 'Многоуровневое перечисление (СТО п. 4.1.10)',
+      desc: 'Уровни: строчные буквы а) (без ё, з, й, о, ч, ь, ы, ъ), арабские цифры 1), дефис -',
+      code: 'Основные этапы работы:\nа) первый этап;\nб) второй этап:\n  1) подпункт первый;\n  2) подпункт второй:\n    - деталь первая;\n    - деталь вторая;\nв) завершающий этап.',
     },
     {
-      title: 'Иллюстрации и рисунки',
-      desc: 'Центрируются, подпись строго под рисунком: Рисунок N – Название',
-      code: '![Архитектурная схема программного комплекса](https://images.unsplash.com/photo-1551288049-bebda4e38f71?w=800)',
+      title: 'Таблица из CSV (СТО п. 6.2)',
+      desc: 'Надпись «Таблица N – Название» слева без отступа; пустые ячейки — «-»',
+      code: ':::table [title="Сравнительные показатели", widths="30%,35%,35%", size="12"]\nПоказатель, Вариант 1, Вариант 2\nСкорость (мс), 120, 85\nОтказы, -, 0\n:::',
     },
     {
-      title: 'Математические формулы (LaTeX)',
-      desc: 'Автоматическая нумерация справа (1) и экспликация со слова «где»',
-      code: '$$ E = m c^2 $$\n\nгде $m$ — масса покоя; $c$ — скорость света в вакууме.',
+      title: 'Формулы LaTeX (СТО п. 6.3)',
+      desc: 'Отдельная строка с номером справа (1) и пояснением со слова «где» без двоеточия',
+      code: '$$ \\rho = \\frac{m}{V} $$\n\nгде $m$ — масса образца, кг; $V$ — объем образца, м$^3$.',
     },
     {
-      title: 'Перечисления (списки) по ГОСТ',
-      desc: 'Перед списком двоеточие, пункты с маленькой буквы и точкой с запятой',
-      code: 'Для решения задачи выполнены следующие этапы:\n— анализ исходных данных;\n— проектирование архитектуры алгоритма;\n— проведение экспериментальной валидации.',
+      title: 'Библиография (ГОСТ 7.1-2003 / СТО п. 5.9)',
+      desc: 'Ссылки [@key] нумеруются в порядке упоминания; список нумеруется без точки',
+      code: 'Правила оформления приведены в стандарте [@stosgau2018].\n\n:::bib\n- key: stosgau2018\n  type: gost\n  gostNumber: СТО СГАУ 02068410-004-2018\n  title: Общие требования к учебным текстовым документам\n  city: Самара\n  publisher: Самар. ун-т\n  year: 2019\n  pages: 37\n:::',
     },
     {
-      title: 'Библиография и ссылки в тексте',
-      desc: 'Ссылки в тексте [@key] автоматически конвертируются в [1]',
-      code: 'Согласно современным исследованиям [@ivanov2024], данный подход эффективен.\n\n:::bib\n- key: ivanov2024\n  type: book\n  authors: "Иванов И. И."\n  title: "Алгоритмы оптимизации"\n  city: "М."\n  publisher: "Наука"\n  year: 2024\n  pages: 280\n:::',
+      title: 'Приложение (СТО п. 5.10)',
+      desc: 'С новой страницы; буквы кроме Ё, З, Й, О, Ч, Ь, Ъ, Ы',
+      code: ':::appendix [type="обязательное", title="Листинг программного модуля"]\nТекст или фрагмент кода...\n:::',
     },
     {
-      title: 'Приложение',
-      desc: 'Приложения нумеруются буквами А, Б, В... (исключая Ё, З, Й, О, Ч, Ь, Ъ, Ы)',
-      code: ':::appendix [type="обязательное", title="Листинг исходного кода программы"]\nТекст приложения или код...\n:::',
-    },
-    {
-      title: 'Автоматическое Содержание',
-      desc: 'Вставляет динамическое оглавление со всеми разделами',
+      title: 'Автособираемое Содержание',
+      desc: 'Вставляет оглавление на основе заголовков документа',
       code: ':::toc',
     },
   ];
@@ -73,26 +68,26 @@ export const CheatsheetModal: React.FC<CheatsheetModalProps> = ({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="Справочник разметки и синтаксиса ГОСТ"
-      subtitle="Все конструкции специально адаптированы под требования университетского нормоконтроля"
+      title="Справочник синтаксиса (СТО СГАУ 02068410-004-2018)"
+      subtitle="Контекстные конструкции для быстрого оформления отчетов и ВКР Самарского университета"
       maxWidth="2xl"
     >
-      <div className="space-y-4 max-h-[65vh] overflow-y-auto pr-1">
+      <div className="space-y-3.5 max-h-[65vh] overflow-y-auto pr-1">
         {SNIPPETS.map((s, idx) => (
-          <div key={idx} className="p-4 bg-slate-800/50 border border-slate-700/80 rounded-xl space-y-2">
-            <div className="flex items-center justify-between">
+          <div key={idx} className="bg-canvas border border-line rounded-xl p-3.5 space-y-2">
+            <div className="flex items-start justify-between gap-3">
               <div>
-                <h5 className="text-sm font-semibold text-white">{s.title}</h5>
-                <p className="text-xs text-slate-400 mt-0.5">{s.desc}</p>
+                <div className="text-xs font-bold text-ink">{s.title}</div>
+                <div className="text-[11px] text-muted mt-0.5">{s.desc}</div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => handleCopy(s.code, idx)}
-                  className="px-2.5 py-1 bg-slate-700/70 hover:bg-slate-700 text-slate-300 rounded text-xs flex items-center gap-1 transition-colors"
+                  className="p-1.5 bg-surface hover:bg-subtle text-muted hover:text-ink border border-line rounded-lg transition-colors"
+                  title="Копировать"
                 >
-                  {copiedIdx === idx ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copiedIdx === idx ? 'Скопировано' : 'Копировать'}
+                  {copiedIdx === idx ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                 </button>
                 <button
                   type="button"
@@ -100,15 +95,14 @@ export const CheatsheetModal: React.FC<CheatsheetModalProps> = ({
                     onInsertSnippet(`\n${s.code}\n`);
                     onClose();
                   }}
-                  className="px-2.5 py-1 bg-brand-600/80 hover:bg-brand-600 text-white rounded text-xs font-medium transition-colors"
+                  className="px-2.5 py-1 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-[11px] font-bold transition-colors"
                 >
                   Вставить
                 </button>
               </div>
             </div>
-
-            <pre className="p-3 bg-slate-950 text-brand-300 font-mono text-xs rounded-lg overflow-x-auto border border-slate-800/80">
-              <code>{s.code}</code>
+            <pre className="p-2.5 bg-surface border border-line rounded-lg text-[11px] font-mono text-ink overflow-x-auto leading-relaxed">
+              {s.code}
             </pre>
           </div>
         ))}

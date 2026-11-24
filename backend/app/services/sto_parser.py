@@ -1,0 +1,610 @@
+"""Extended Markdown parser and GOST 7.1-2003 / STO SGAU 02068410-004-2018 bibliography formatter."""
+
+from __future__ import annotations
+
+import csv
+import io
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+# Allowed uppercase letters for appendices per STO 02068410-004-2018 p. 5.10.6
+STO_APPENDIX_LETTERS = [
+    "А", "Б", "В", "Г", "Д", "Е", "Ж", "И", "К", "Л", "М", "Н",
+    "П", "Р", "С", "Т", "У", "Ф", "Х", "Ц", "Ш", "Щ", "Э", "Ю", "Я",
+]
+
+STRUCTURAL_HEADINGS = {
+    "РЕФЕРАТ",
+    "СОДЕРЖАНИЕ",
+    "ВВЕДЕНИЕ",
+    "ЗАКЛЮЧЕНИЕ",
+    "ОПРЕДЕЛЕНИЯ, ОБОЗНАЧЕНИЯ И СОКРАЩЕНИЯ",
+    "ТЕРМИНЫ И ОПРЕДЕЛЕНИЯ",
+    "СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ",
+    "СПИСОК ЛИТЕРАТУРЫ",
+    "СПИСОК ИСТОЧНИКОВ",
+    "АННОТАЦИЯ",
+}
+
+_LIST_BULLET_RE = re.compile(r"^(\s*)[-*•—]\s+(.*)$")
+_LIST_NUM_RE = re.compile(r"^(\s*)(\d+|[а-яёa-z])([\.\)])\s+(.*)$", re.IGNORECASE)
+_IMG_RE = re.compile(r"^!\[([^\]]*)\]\(([^)]+)\)$")
+_CITE_RE = re.compile(r"\[@([a-zA-Z0-9_-]+)\]")
+
+
+@dataclass
+class BibEntry:
+    id: str
+    cite_key: str
+    type: str = "book"
+    authors: str = ""
+    title: str = ""
+    year: str = ""
+    city: str = ""
+    publisher: str = ""
+    pages: str = ""
+    url: str = ""
+    access_date: str = ""
+    journal: str = ""
+    volume: str = ""
+    issue: str = ""
+    gost_number: str = ""
+    formatted_text: str = ""
+
+
+@dataclass
+class ListItemData:
+    text: str
+    prefix: str
+    indent_level: int = 0
+
+
+@dataclass
+class ParsedDocument:
+    blocks: list[dict[str, Any]] = field(default_factory=list)
+    headings: list[dict[str, Any]] = field(default_factory=list)
+    figures_count: int = 0
+    tables_count: int = 0
+    formulas_count: int = 0
+    appendices_count: int = 0
+    sources_count: int = 0
+    words_count: int = 0
+    chars_count: int = 0
+    bibliography_sources: list[BibEntry] = field(default_factory=list)
+    citation_map: dict[str, int] = field(default_factory=dict)
+
+
+def _split_authors(authors_raw: str) -> list[str]:
+    if not authors_raw.strip():
+        return []
+    return [a.strip() for a in re.split(r"[,;]+", authors_raw) if a.strip()]
+
+
+def _to_heading_author(author: str) -> str:
+    """Convert 'Иванов И. И.' or 'И.И. Иванов' to 'Фамилия, И.О.' for GOST 7.1-2003 heading."""
+    tokens = author.strip().split()
+    if len(tokens) < 2:
+        return author.strip()
+    if "." in tokens[0] and "." not in tokens[-1]:
+        surname = tokens[-1]
+        initials = " ".join(tokens[:-1])
+        return f"{surname}, {initials}"
+    surname = tokens[0].rstrip(",")
+    initials = " ".join(tokens[1:])
+    return f"{surname}, {initials}"
+
+
+def _to_resp_author(author: str) -> str:
+    """Convert 'Иванов И. И.' to 'И.И. Иванов' for area of responsibility."""
+    tokens = author.strip().split()
+    if len(tokens) < 2:
+        return author.strip()
+    if "." in tokens[0] and "." not in tokens[-1]:
+        return author.strip()
+    surname = tokens[0].rstrip(",")
+    initials = "".join(tokens[1:]) if all(len(t) <= 3 and "." in t for t in tokens[1:]) else " ".join(tokens[1:])
+    return f"{initials} {surname}"
+
+
+def format_sto_bib_record(entry: BibEntry) -> str:
+    """Format bibliography record strictly per GOST 7.1-2003 / STO SGAU 02068410-004-2018 App. G."""
+    if entry.formatted_text and entry.formatted_text.strip():
+        return entry.formatted_text.strip()
+
+    authors_list = _split_authors(entry.authors)
+    title = entry.title.strip()
+    year = entry.year.strip()
+    city = entry.city.strip()
+    publisher = entry.publisher.strip()
+    pages = entry.pages.strip()
+    url = entry.url.strip()
+    access_date = entry.access_date.strip()
+    journal = entry.journal.strip()
+    volume = entry.volume.strip()
+    issue = entry.issue.strip()
+    gost_num = entry.gost_number.strip()
+
+    if entry.type == "book":
+        parts = []
+        if 1 <= len(authors_list) <= 3:
+            head_author = _to_heading_author(authors_list[0])
+            resp_authors = ", ".join(_to_resp_author(a) for a in authors_list)
+            parts.append(f"{head_author} {title} [Текст] / {resp_authors}.")
+        elif len(authors_list) > 3:
+            first_resp = _to_resp_author(authors_list[0])
+            parts.append(f"{title} [Текст] / {first_resp} [и др.].")
+        else:
+            parts.append(f"{title} [Текст].")
+
+        pub_parts = []
+        if city and publisher:
+            pub_parts.append(f"{city} : {publisher}")
+        elif city:
+            pub_parts.append(city)
+        elif publisher:
+            pub_parts.append(publisher)
+        if year:
+            if pub_parts:
+                pub_parts[-1] += f", {year}"
+            else:
+                pub_parts.append(year)
+        if pub_parts:
+            parts.append("– " + "".join(pub_parts) + ".")
+        if pages:
+            parts.append(f"– {pages} с.")
+        return " ".join(parts)
+
+    if entry.type == "article":
+        if 1 <= len(authors_list) <= 3:
+            head = _to_heading_author(authors_list[0])
+            resp = ", ".join(_to_resp_author(a) for a in authors_list)
+            base = f"{head} {title} [Текст] / {resp}"
+        elif len(authors_list) > 3:
+            base = f"{title} [Текст] / {_to_resp_author(authors_list[0])} [и др.]"
+        else:
+            base = f"{title} [Текст]"
+
+        res = f"{base} // {journal}." if journal else f"{base}."
+        if year:
+            res += f" – {year}."
+        if volume and issue:
+            res += f" – Т. {volume}, № {issue}."
+        elif volume:
+            res += f" – Т. {volume}."
+        elif issue:
+            res += f" – № {issue}."
+        if pages:
+            res += f" – С. {pages}."
+        return res
+
+    if entry.type == "web":
+        if 1 <= len(authors_list) <= 3:
+            head = _to_heading_author(authors_list[0])
+            resp = ", ".join(_to_resp_author(a) for a in authors_list)
+            res = f"{head} {title} [Электронный ресурс] / {resp}"
+        elif len(authors_list) > 3:
+            res = f"{title} [Электронный ресурс] / {_to_resp_author(authors_list[0])} [и др.]"
+        else:
+            res = f"{title} [Электронный ресурс]"
+
+        if journal:
+            res += f" // {journal}."
+        if city or year:
+            loc = ", ".join(p for p in [city, year] if p)
+            res += f" – {loc}."
+        if url:
+            res += f" – URL: {url}"
+        if access_date:
+            res += f" (дата обращения: {access_date})."
+        elif not res.endswith("."):
+            res += "."
+        return res
+
+    if entry.type == "gost":
+        head = f"{gost_num}. {title}" if gost_num else title
+        res = f"{head} [Текст]"
+        if city or publisher or year:
+            loc_parts = []
+            if city and publisher:
+                loc_parts.append(f"{city} : {publisher}")
+            elif city:
+                loc_parts.append(city)
+            elif publisher:
+                loc_parts.append(publisher)
+            if year:
+                if loc_parts:
+                    loc_parts[-1] += f", {year}"
+                else:
+                    loc_parts.append(year)
+            res += ". – " + "".join(loc_parts) + "."
+        else:
+            res += "."
+        if pages:
+            res += f" – {pages} с."
+        return res
+
+    if entry.type == "legislation":
+        res = f"Нормативно-правовой акт. {title} [Текст]"
+        if year:
+            res += f" ({year})"
+        if journal:
+            res += f" // {journal}."
+        elif url:
+            res += f" // URL: {url}."
+        else:
+            res += "."
+        return res
+
+    return f"{title} [Текст]."
+
+
+def _parse_bib_block(content: str) -> list[BibEntry]:
+    sources: list[BibEntry] = []
+    current: BibEntry | None = None
+
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        if line.startswith("- id:") or line.startswith("- key:"):
+            if current and current.title:
+                sources.append(current)
+            cite_key = re.sub(r"^- (id|key):\s*", "", line).strip()
+            key_val = cite_key or f"source_{len(sources) + 1}"
+            current = BibEntry(id=key_val, cite_key=key_val)
+            continue
+
+        if current is None and line.startswith("- "):
+            text = line[2:].strip()
+            idx = len(sources) + 1
+            sources.append(
+                BibEntry(
+                    id=f"source_{idx}",
+                    cite_key=f"ref_{idx}",
+                    title=text,
+                    formatted_text=text,
+                )
+            )
+            continue
+
+        if current and ":" in line:
+            key, raw_val = line.split(":", 1)
+            key = key.strip()
+            val = raw_val.strip().strip('"').strip("'")
+            field_map = {
+                "type": "type",
+                "authors": "authors",
+                "title": "title",
+                "year": "year",
+                "city": "city",
+                "publisher": "publisher",
+                "pages": "pages",
+                "url": "url",
+                "accessDate": "access_date",
+                "access_date": "access_date",
+                "journal": "journal",
+                "volume": "volume",
+                "issue": "issue",
+                "gostNumber": "gost_number",
+                "gost_number": "gost_number",
+            }
+            attr = field_map.get(key)
+            if attr:
+                setattr(current, attr, val)
+
+    if current and current.title:
+        sources.append(current)
+    return sources
+
+
+def _parse_table_block(block_lines: list[str], table_number: int) -> dict[str, Any]:
+    header_line = block_lines[0].strip()
+    title_m = re.search(r'title=["\']([^"\']*)["\']', header_line, re.IGNORECASE)
+    widths_m = re.search(r'widths=["\']([^"\']*)["\']', header_line, re.IGNORECASE)
+    size_m = re.search(r'size=["\']?(\d+)["\']?', header_line, re.IGNORECASE)
+
+    title = title_m.group(1).strip() if title_m else f"Таблица {table_number}"
+    font_size = int(size_m.group(1)) if size_m else 12
+    font_size = max(10, min(14, font_size))
+
+    widths: list[float] = []
+    if widths_m:
+        for part in widths_m.group(1).split(","):
+            num_str = part.strip().rstrip("%")
+            try:
+                widths.append(float(num_str))
+            except ValueError:
+                pass
+
+    csv_lines = [l for l in block_lines[1:] if l.strip() and not l.strip().startswith(":::")]
+    reader = csv.reader(io.StringIO("\n".join(csv_lines)), skipinitialspace=True)
+    parsed_rows = [[cell.strip() for cell in row] for row in reader if any(c.strip() for c in row)]
+
+    headers = parsed_rows[0] if parsed_rows else []
+    body_rows = parsed_rows[1:] if len(parsed_rows) > 1 else []
+
+    col_count = max([len(headers)] + [len(r) for r in body_rows]) if parsed_rows else 0
+    normalized_rows: list[list[str]] = []
+    for row in body_rows:
+        norm = [(row[idx] if idx < len(row) and row[idx] else "-") for idx in range(col_count)]
+        normalized_rows.append(norm)
+
+    if col_count > 0 and len(widths) != col_count:
+        even = round(100.0 / col_count, 2)
+        widths = [even] * col_count
+
+    return {
+        "type": "table",
+        "table_number": table_number,
+        "title": title,
+        "headers": headers,
+        "rows": normalized_rows,
+        "font_size_pt": font_size,
+        "widths": widths,
+    }
+
+
+def parse_markdown_to_sto(markdown: str) -> ParsedDocument:
+    """Parse extended Markdown into structured blocks conforming to STO SGAU 02068410-004-2018."""
+    doc = ParsedDocument()
+    raw_lines = markdown.replace("\r\n", "\n").split("\n")
+    i = 0
+
+    h1 = h2 = h3 = 0
+    table_counter = 0
+    figure_counter = 0
+    formula_counter = 0
+    appendix_idx = 0
+    all_bib: list[BibEntry] = []
+
+    while i < len(raw_lines):
+        raw_line = raw_lines[i]
+        line = raw_line.strip()
+
+        if not line:
+            i += 1
+            continue
+
+        # 1. Table block :::table ... :::
+        if line.startswith(":::table"):
+            tbl_lines = [raw_line]
+            i += 1
+            while i < len(raw_lines) and not raw_lines[i].strip().startswith(":::"):
+                tbl_lines.append(raw_lines[i])
+                i += 1
+            if i < len(raw_lines) and raw_lines[i].strip().startswith(":::"):
+                tbl_lines.append(raw_lines[i])
+                i += 1
+            table_counter += 1
+            doc.blocks.append(_parse_table_block(tbl_lines, table_counter))
+            continue
+
+        # 2. Bibliography block :::bib ... :::
+        if line.startswith(":::bib") or line.startswith(":::bibliography"):
+            bib_lines: list[str] = []
+            i += 1
+            while i < len(raw_lines) and not raw_lines[i].strip().startswith(":::"):
+                bib_lines.append(raw_lines[i])
+                i += 1
+            if i < len(raw_lines) and raw_lines[i].strip().startswith(":::"):
+                i += 1
+            entries = _parse_bib_block("\n".join(bib_lines))
+            all_bib.extend(entries)
+            doc.blocks.append({"type": "bibliography", "sources": entries})
+            continue
+
+        # 3. Appendix block :::appendix ... :::
+        if line.startswith(":::appendix"):
+            type_m = re.search(r'type=["\']([^"\']+)["\']', line, re.IGNORECASE)
+            title_m = re.search(r'title=["\']([^"\']+)["\']', line, re.IGNORECASE)
+            app_type = type_m.group(1).strip() if type_m else "обязательное"
+            app_title = title_m.group(1).strip() if title_m else ""
+            content_lines: list[str] = []
+            i += 1
+            while i < len(raw_lines) and not raw_lines[i].strip().startswith(":::"):
+                content_lines.append(raw_lines[i])
+                i += 1
+            if i < len(raw_lines) and raw_lines[i].strip().startswith(":::"):
+                i += 1
+            letter = STO_APPENDIX_LETTERS[appendix_idx % len(STO_APPENDIX_LETTERS)]
+            appendix_idx += 1
+            doc.blocks.append(
+                {
+                    "type": "appendix",
+                    "letter": letter,
+                    "appendix_type": app_type,
+                    "title": app_title,
+                    "content": "\n".join(content_lines).strip(),
+                }
+            )
+            continue
+
+        # 4. Table of contents :::toc
+        if line.startswith(":::toc"):
+            i += 1
+            doc.blocks.append({"type": "toc", "title": "СОДЕРЖАНИЕ"})
+            continue
+
+        # 5. Formula block $$ ... $$
+        if line.startswith("$$"):
+            if line.endswith("$$") and len(line) > 2:
+                latex = line[2:-2].strip()
+                i += 1
+            else:
+                math_lines = [line[2:]]
+                i += 1
+                while i < len(raw_lines) and "$$" not in raw_lines[i]:
+                    math_lines.append(raw_lines[i])
+                    i += 1
+                if i < len(raw_lines):
+                    math_lines.append(raw_lines[i].replace("$$", ""))
+                    i += 1
+                latex = "\n".join(math_lines).strip()
+            formula_counter += 1
+            doc.blocks.append(
+                {
+                    "type": "formula",
+                    "formula_number": formula_counter,
+                    "latex": latex,
+                }
+            )
+            continue
+
+        # 6. Figure ![caption](src)
+        img_m = _IMG_RE.match(line)
+        if img_m:
+            figure_counter += 1
+            caption = img_m.group(1).strip().rstrip(".") or f"Иллюстрация {figure_counter}"
+            src = img_m.group(2).strip()
+            doc.blocks.append(
+                {
+                    "type": "figure",
+                    "figure_number": figure_counter,
+                    "title": caption,
+                    "src": src,
+                }
+            )
+            i += 1
+            continue
+
+        # 7. Headings #, ##, ###
+        if line.startswith("#"):
+            level = min(3, len(line) - len(line.lstrip("#")))
+            clean_text = line.lstrip("#").strip().rstrip(".")
+            upper = clean_text.upper()
+            is_structural = upper in STRUCTURAL_HEADINGS or upper.startswith("ПРИЛОЖЕНИЕ")
+
+            number: str | None = None
+            text = clean_text
+            if not is_structural:
+                if level == 1:
+                    h1 += 1
+                    h2 = h3 = 0
+                    number = f"{h1}"
+                elif level == 2:
+                    h2 += 1
+                    h3 = 0
+                    number = f"{max(1, h1)}.{h2}"
+                else:
+                    h3 += 1
+                    number = f"{max(1, h1)}.{max(1, h2)}.{h3}"
+                text = re.sub(r"^(\d+(?:\.\d+)*)\s*[.\-–—]?\s*", "", clean_text).strip()
+
+            heading_block = {
+                "type": "heading",
+                "level": level,
+                "text": text,
+                "number": number,
+                "is_structural": is_structural,
+            }
+            doc.headings.append(heading_block)
+            doc.blocks.append(heading_block)
+            i += 1
+            continue
+
+        # 8. Lists (single & multi-level)
+        if _LIST_BULLET_RE.match(raw_line) or _LIST_NUM_RE.match(raw_line):
+            items: list[ListItemData] = []
+            while i < len(raw_lines):
+                cur_raw = raw_lines[i]
+                cur_strip = cur_raw.strip()
+                if not cur_strip:
+                    if i + 1 < len(raw_lines) and (
+                        _LIST_BULLET_RE.match(raw_lines[i + 1])
+                        or _LIST_NUM_RE.match(raw_lines[i + 1])
+                    ):
+                        i += 1
+                        continue
+                    break
+
+                bm = _LIST_BULLET_RE.match(cur_raw)
+                nm = _LIST_NUM_RE.match(cur_raw)
+                if bm:
+                    indent = len(bm.group(1).replace("\t", "  ")) // 2
+                    items.append(ListItemData(text=bm.group(2).strip(), prefix="-", indent_level=indent))
+                    i += 1
+                elif nm:
+                    indent = len(nm.group(1).replace("\t", "  ")) // 2
+                    items.append(
+                        ListItemData(
+                            text=nm.group(4).strip(),
+                            prefix=f"{nm.group(2)}{nm.group(3)}",
+                            indent_level=indent,
+                        )
+                    )
+                    i += 1
+                else:
+                    if items:
+                        items[-1].text += " " + cur_strip
+                        i += 1
+                    else:
+                        break
+            doc.blocks.append({"type": "list", "items": items})
+            continue
+
+        # 9. Paragraph
+        para_lines = [line]
+        i += 1
+        while i < len(raw_lines):
+            nxt = raw_lines[i]
+            nxt_s = nxt.strip()
+            if (
+                not nxt_s
+                or nxt_s.startswith("#")
+                or nxt_s.startswith(":::")
+                or nxt_s.startswith("$$")
+                or nxt_s.startswith("![")
+                or _LIST_BULLET_RE.match(nxt)
+                or _LIST_NUM_RE.match(nxt)
+            ):
+                break
+            para_lines.append(nxt_s)
+            i += 1
+
+        doc.blocks.append({"type": "paragraph", "text": " ".join(para_lines)})
+
+    # Order bibliography entries by first appearance of [@key] in text (STO 5.9.1)
+    mention_order: list[str] = []
+    for match in _CITE_RE.finditer(markdown):
+        k = match.group(1)
+        if k not in mention_order:
+            mention_order.append(k)
+
+    by_key = {s.cite_key: s for s in all_bib}
+    ordered_bib: list[BibEntry] = []
+    seen_keys: set[str] = set()
+    for k in mention_order:
+        if k in by_key and k not in seen_keys:
+            ordered_bib.append(by_key[k])
+            seen_keys.add(k)
+    for s in all_bib:
+        if s.cite_key not in seen_keys:
+            ordered_bib.append(s)
+            seen_keys.add(s.cite_key)
+
+    for idx, src in enumerate(ordered_bib, start=1):
+        doc.citation_map[src.cite_key] = idx
+        doc.citation_map[src.id] = idx
+
+    for b in doc.blocks:
+        if b["type"] == "bibliography":
+            b["sources"] = ordered_bib
+
+    words = 0
+    chars = 0
+    for b in doc.blocks:
+        if b["type"] in ("paragraph", "heading"):
+            words += len(b["text"].split())
+            chars += len(b["text"])
+
+    doc.figures_count = figure_counter
+    doc.tables_count = table_counter
+    doc.formulas_count = formula_counter
+    doc.appendices_count = appendix_idx
+    doc.sources_count = len(ordered_bib)
+    doc.words_count = words
+    doc.chars_count = chars
+    doc.bibliography_sources = ordered_bib
+    return doc

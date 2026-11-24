@@ -1,21 +1,15 @@
 import {
   ParsedBlock,
   HeadingBlock,
-  ParagraphBlock,
-  ListBlock,
-  FigureBlock,
-  FormulaBlock,
-  AppendixBlock,
-  BibliographyBlock,
-  TocBlock,
+  ListItem,
   BibSource,
 } from '../types/document';
 import { parseCsvTable } from './csvTableParser';
 import { parseBibBlock } from './bibEngine';
 
-// Russian letters allowed in GOST for appendices (excluding Ё, З, Й, О, Ч, Ь, Ъ, Ы)
-const GOST_APPENDIX_LETTERS = [
-  'А', 'Б', 'В', 'Г', 'Д', 'Е', 'Ж', 'И', 'К', 'Л', 'М', 'Н', 'П', 'Р', 'С', 'Т', 'У', 'Ф', 'Х', 'Ц', 'Ш', 'Щ', 'Э', 'Ю', 'Я'
+// Allowed Russian letters for appendices per STO 02068410-004-2018 p. 5.10.6 (excluding Ё, З, Й, О, Ч, Ь, Ъ, Ы)
+const STO_APPENDIX_LETTERS = [
+  'А', 'Б', 'В', 'Г', 'Д', 'Е', 'Ж', 'И', 'К', 'Л', 'М', 'Н', 'П', 'Р', 'С', 'Т', 'У', 'Ф', 'Х', 'Ц', 'Ш', 'Щ', 'Э', 'Ю', 'Я',
 ];
 
 export interface ParseResult {
@@ -29,21 +23,24 @@ export interface ParseResult {
   wordsCount: number;
   charsCount: number;
   bibliographySources: BibSource[];
-  citationMap: Map<string, number>; // key -> 1-based index [1]
+  citationMap: Map<string, number>;
 }
 
-const STRUCTURAL_HEADINGS = new Set([
+export const STRUCTURAL_HEADINGS = new Set([
+  'РЕФЕРАТ',
+  'СОДЕРЖАНИЕ',
   'ВВЕДЕНИЕ',
   'ЗАКЛЮЧЕНИЕ',
-  'СОДЕРЖАНИЕ',
+  'ОПРЕДЕЛЕНИЯ, ОБОЗНАЧЕНИЯ И СОКРАЩЕНИЯ',
+  'ТЕРМИНЫ И ОПРЕДЕЛЕНИЯ',
   'СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ',
   'СПИСОК ЛИТЕРАТУРЫ',
   'СПИСОК ИСТОЧНИКОВ',
-  'ОБОЗНАЧЕНИЯ И СОКРАЩЕНИЯ',
-  'ТЕРМИНЫ И ОПРЕДЕЛЕНИЯ',
-  'РЕФЕРАТ',
   'АННОТАЦИЯ',
 ]);
+
+const LIST_BULLET_RE = /^(\s*)[-*•—]\s+(.*)$/;
+const LIST_NUM_RE = /^(\s*)(\d+|[а-яёa-z])([\.\)])\s+(.*)$/i;
 
 export function parseMarkdownToDocument(markdown: string): ParseResult {
   const blocks: ParsedBlock[] = [];
@@ -53,14 +50,12 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
   let formulaCounter = 0;
   let appendixIndex = 0;
 
-  // Numbering trackers
   let h1Count = 0;
   let h2Count = 0;
   let h3Count = 0;
 
   let allBibSources: BibSource[] = [];
 
-  // Normalize line breaks
   const rawLines = markdown.replace(/\r\n/g, '\n').split('\n');
   let i = 0;
 
@@ -68,7 +63,6 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
     const rawLine = rawLines[i];
     const line = rawLine.trim();
 
-    // Skip empty lines
     if (!line) {
       i++;
       continue;
@@ -116,7 +110,10 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
     if (line.startsWith(':::appendix')) {
       const typeMatch = line.match(/type=["']([^"']+)["']/i);
       const titleMatch = line.match(/title=["']([^"']+)["']/i);
-      const appType = (typeMatch ? typeMatch[1] : 'обязательное') as 'обязательное' | 'рекомендуемое' | 'справочное';
+      const appType = (typeMatch ? typeMatch[1] : 'обязательное') as
+        | 'обязательное'
+        | 'рекомендуемое'
+        | 'справочное';
       const appTitle = titleMatch ? titleMatch[1] : '';
 
       const contentLines: string[] = [];
@@ -129,7 +126,7 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
         i++;
       }
 
-      const letter = GOST_APPENDIX_LETTERS[appendixIndex % GOST_APPENDIX_LETTERS.length] || 'А';
+      const letter = STO_APPENDIX_LETTERS[appendixIndex % STO_APPENDIX_LETTERS.length] || 'А';
       appendixIndex++;
 
       blocks.push({
@@ -153,7 +150,7 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
       continue;
     }
 
-    // 5. Formula Block $$ ... $$ or :::formula
+    // 5. Formula Block $$ ... $$
     if (line.startsWith('$$')) {
       let latex = '';
       if (line.endsWith('$$') && line.length > 2) {
@@ -185,12 +182,12 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
       continue;
     }
 
-    // 6. Figure in markdown: ![caption](src)
+    // 6. Figure: ![caption](src)
     const imgMatch = line.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
     if (imgMatch) {
       figureCounter++;
-      const title = imgMatch[1] || `Иллюстрация ${figureCounter}`;
-      const src = imgMatch[2];
+      const title = (imgMatch[1] || `Иллюстрация ${figureCounter}`).trim().replace(/\.+$/, '');
+      const src = imgMatch[2].trim();
       blocks.push({
         type: 'figure',
         figureNumber: figureCounter,
@@ -206,13 +203,9 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
     if (line.startsWith('#')) {
       const level = Math.min(3, line.match(/^#+/)?.[0].length || 1);
       let text = line.replace(/^#+\s*/, '').trim();
-
-      // Check if heading has a trailing dot (which is illegal in GOST)
-      // We clean it up for display/numbering
-      const cleanText = text.replace(/\.$/, '');
-
+      const cleanText = text.replace(/\.+$/, '');
       const upper = cleanText.toUpperCase();
-      const isStructural = STRUCTURAL_HEADINGS.has(upper) || cleanText.startsWith('ПРИЛОЖЕНИЕ');
+      const isStructural = STRUCTURAL_HEADINGS.has(upper) || upper.startsWith('ПРИЛОЖЕНИЕ');
 
       let number: string | undefined = undefined;
 
@@ -231,8 +224,7 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
           number = `${Math.max(1, h1Count)}.${Math.max(1, h2Count)}.${h3Count}`;
         }
 
-        // If user already wrote a number like "1 НАЗВАНИЕ" or "1.1 Название", strip it
-        text = cleanText.replace(/^(\d+(\.\d+)*)\s*[\.\-–—]?\s*/, '').trim();
+        text = cleanText.replace(/^(\d+(?:\.\d+)*)\s*[.\-–—]?\s*/, '').trim();
       } else {
         text = cleanText;
       }
@@ -252,36 +244,40 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
       continue;
     }
 
-    // 8. Lists (bulleted or numbered)
-    const isBullet = /^[-*•]\s+/.test(line);
-    const isNumbered = /^(\d+|[а-яёa-z])[\.\)]\s+/i.test(line);
+    // 8. Lists (bulleted or numbered, multi-level)
+    const isBullet = LIST_BULLET_RE.test(rawLine);
+    const isNumbered = LIST_NUM_RE.test(rawLine);
 
     if (isBullet || isNumbered) {
-      const listItems: { text: string; prefix?: string }[] = [];
-      const listType = isBullet ? 'bullet' : (/^[а-яёa-z]\)/i.test(line) ? 'alpha' : 'numeric');
+      const listItems: ListItem[] = [];
+      const listType = isBullet ? 'bullet' : (/^\s*[а-яёa-z]\)/i.test(rawLine) ? 'alpha' : 'numeric');
 
       while (i < rawLines.length) {
-        const itemLine = rawLines[i].trim();
+        const curRaw = rawLines[i];
+        const itemLine = curRaw.trim();
         if (!itemLine) {
-          // allow empty line if next line is still a list item
-          if (i + 1 < rawLines.length && (/^[-*•]\s+/.test(rawLines[i + 1].trim()) || /^(\d+|[а-яёa-z])[\.\)]\s+/i.test(rawLines[i + 1].trim()))) {
+          if (
+            i + 1 < rawLines.length &&
+            (LIST_BULLET_RE.test(rawLines[i + 1]) || LIST_NUM_RE.test(rawLines[i + 1]))
+          ) {
             i++;
             continue;
           }
           break;
         }
 
-        const bMatch = itemLine.match(/^[-*•]\s+(.*)$/);
-        const nMatch = itemLine.match(/^(\d+|[а-яёa-z])[\.\)]\s+(.*)$/i);
+        const bMatch = curRaw.match(LIST_BULLET_RE);
+        const nMatch = curRaw.match(LIST_NUM_RE);
 
         if (bMatch) {
-          listItems.push({ text: bMatch[1], prefix: '—' });
+          const indentLevel = Math.floor(bMatch[1].replace(/\t/g, '  ').length / 2);
+          listItems.push({ text: bMatch[2].trim(), prefix: '-', indentLevel });
           i++;
         } else if (nMatch) {
-          listItems.push({ text: nMatch[2], prefix: `${nMatch[1]})` });
+          const indentLevel = Math.floor(nMatch[1].replace(/\t/g, '  ').length / 2);
+          listItems.push({ text: nMatch[4].trim(), prefix: `${nMatch[2]}${nMatch[3]}`, indentLevel });
           i++;
         } else {
-          // Multiline list item continuation
           if (listItems.length > 0) {
             listItems[listItems.length - 1].text += ' ' + itemLine;
             i++;
@@ -299,8 +295,8 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
       continue;
     }
 
-    // 9. Standard Paragraph (can span multiple lines until blank line)
-    const paragraphLines: string[] = [rawLine];
+    // 9. Paragraph
+    const paragraphLines: string[] = [rawLine.trim()];
     i++;
     while (
       i < rawLines.length &&
@@ -309,10 +305,10 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
       !rawLines[i].trim().startsWith(':::') &&
       !rawLines[i].trim().startsWith('$$') &&
       !rawLines[i].trim().startsWith('![') &&
-      !/^[-*•]\s+/.test(rawLines[i].trim()) &&
-      !/^(\d+|[а-яёa-z])[\.\)]\s+/i.test(rawLines[i].trim())
+      !LIST_BULLET_RE.test(rawLines[i]) &&
+      !LIST_NUM_RE.test(rawLines[i])
     ) {
-      paragraphLines.push(rawLines[i]);
+      paragraphLines.push(rawLines[i].trim());
       i++;
     }
 
@@ -322,25 +318,57 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
     });
   }
 
-  // Count words & chars
+  // Order bibliography by first appearance of [@key] in text (STO 5.9.1)
+  const mentionOrder: string[] = [];
+  const citeRegex = /\[@([a-zA-Z0-9_-]+)\]/g;
+  let m: RegExpExecArray | null;
+  while ((m = citeRegex.exec(markdown)) !== null) {
+    if (!mentionOrder.includes(m[1])) {
+      mentionOrder.push(m[1]);
+    }
+  }
+
+  const byKey = new Map<string, BibSource>();
+  for (const src of allBibSources) {
+    byKey.set(src.citeKey, src);
+  }
+
+  const orderedSources: BibSource[] = [];
+  const seenKeys = new Set<string>();
+  for (const key of mentionOrder) {
+    const found = byKey.get(key);
+    if (found && !seenKeys.has(key)) {
+      orderedSources.push(found);
+      seenKeys.add(key);
+    }
+  }
+  for (const src of allBibSources) {
+    if (!seenKeys.has(src.citeKey)) {
+      orderedSources.push(src);
+      seenKeys.add(src.citeKey);
+    }
+  }
+
+  const citationMap = new Map<string, number>();
+  orderedSources.forEach((src, idx) => {
+    citationMap.set(src.citeKey, idx + 1);
+    citationMap.set(src.id, idx + 1);
+  });
+
+  for (const block of blocks) {
+    if (block.type === 'bibliography') {
+      block.sources = orderedSources;
+    }
+  }
+
   let wordsCount = 0;
   let charsCount = 0;
   for (const block of blocks) {
-    if (block.type === 'paragraph') {
-      wordsCount += block.text.split(/\s+/).filter(Boolean).length;
-      charsCount += block.text.length;
-    } else if (block.type === 'heading') {
+    if (block.type === 'paragraph' || block.type === 'heading') {
       wordsCount += block.text.split(/\s+/).filter(Boolean).length;
       charsCount += block.text.length;
     }
   }
-
-  // Build citation map: [@citeKey] -> [1], [2], etc.
-  const citationMap = new Map<string, number>();
-  allBibSources.forEach((src, idx) => {
-    citationMap.set(src.citeKey, idx + 1);
-    citationMap.set(src.id, idx + 1);
-  });
 
   return {
     blocks,
@@ -349,10 +377,10 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
     tablesCount: tableCounter,
     formulasCount: formulaCounter,
     appendicesCount: appendixIndex,
-    sourcesCount: allBibSources.length,
+    sourcesCount: orderedSources.length,
     wordsCount,
     charsCount,
-    bibliographySources: allBibSources,
+    bibliographySources: orderedSources,
     citationMap,
   };
 }

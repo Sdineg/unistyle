@@ -4,39 +4,40 @@ export default {
     "./index.html",
     "./src/**/*.{js,ts,jsx,tsx}",
   ],
-  darkMode: 'class',
   theme: {
     extend: {
       colors: {
+        canvas: '#F6F5F1',
+        surface: '#FFFFFF',
+        subtle: '#EFECE6',
+        desk: '#EAE7E0',
+        ink: '#18181B',
+        muted: '#57534E',
+        line: '#E5E3DC',
         brand: {
-          50: '#f0f7ff',
-          100: '#e0effe',
-          200: '#bae0fd',
-          300: '#7cc7fb',
-          400: '#38a9f8',
-          500: '#0e8ce9',
-          600: '#026fc7',
-          700: '#0358a1',
-          800: '#074b85',
-          900: '#0c3f6e',
+          50: '#EFF6FF',
+          100: '#DBEAFE',
+          200: '#BFDBFE',
+          300: '#93C5FD',
+          400: '#60A5FA',
+          500: '#2563EB',
+          600: '#1D4ED8',
+          700: '#1E40AF',
+          800: '#1E3A8A',
+          900: '#172554',
         },
-        gost: {
-          page: '#ffffff',
-          shadow: 'rgba(0, 0, 0, 0.08)',
-          border: '#e2e8f0',
-        }
       },
       fontFamily: {
-        sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+        sans: ['Manrope', 'system-ui', '-apple-system', 'sans-serif'],
         gost: ['"Times New Roman"', 'Times', 'serif'],
         mono: ['"JetBrains Mono"', 'Menlo', 'Consolas', 'monospace'],
       },
       boxShadow: {
-        'page': '0 8px 30px rgba(0,0,0,0.12), 0 2px 8px rgba(0,0,0,0.06)',
-        'float': '0 20px 40px -15px rgba(0,0,0,0.15)',
-        'glow': '0 0 20px rgba(14, 140, 233, 0.35)',
-      }
+        page: '0 10px 30px rgba(24, 24, 27, 0.08), 0 1px 4px rgba(24, 24, 27, 0.05)',
+        card: '0 1px 3px rgba(24, 24, 27, 0.05), 0 4px 16px rgba(24, 24, 27, 0.04)',
+        float: '0 20px 44px -12px rgba(24, 24, 27, 0.16)',
+      },
     },
   },
   plugins: [],
-}
+};

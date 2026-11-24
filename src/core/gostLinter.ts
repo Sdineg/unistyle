@@ -1,21 +1,72 @@
 import { LintMessage } from '../types/document';
-import { ParseResult } from './parser';
+import { ParseResult, STRUCTURAL_HEADINGS } from './parser';
+
+const FORBIDDEN_RU_LETTERS = new Set(['Ё', 'З', 'Й', 'О', 'Ч', 'Ь', 'Ъ', 'Ы']);
+const LIST_ITEM_RE = /^(\s*)([-*•—]|(?:\d+|[а-яёa-z])[\.\)])\s+(.*)$/i;
+
+function indentLen(raw: string): number {
+  return raw.replace(/\t/g, '  ').length;
+}
 
 export function lintDocument(markdown: string, parseResult: ParseResult): LintMessage[] {
   const errors: LintMessage[] = [];
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
 
-  // 1. Heading checks
+  let inFence = false;
+  let inTable = false;
   let lastHeadingLevel = 0;
+
   for (let idx = 0; idx < lines.length; idx++) {
-    const line = lines[idx].trim();
+    const rawLine = lines[idx];
+    const line = rawLine.trim();
+
+    if (line.startsWith(':::')) {
+      if (line.startsWith(':::table')) {
+        inFence = true;
+        inTable = true;
+        if (/title=["'][^"']+\.["']/.test(line)) {
+          errors.push({
+            id: `err_tab_raw_dot_${idx}`,
+            line: idx + 1,
+            severity: 'error',
+            category: 'tables',
+            title: 'Точка в названии таблицы',
+            message: 'По СТО 02068410-004-2018 п. 6.2.4 точка в конце названия таблицы не ставится.',
+            ruleCode: 'STO-6.2.4',
+          });
+        }
+      } else if (!line.startsWith(':::toc')) {
+        inFence = !inFence;
+        if (!inFence) inTable = false;
+      }
+      continue;
+    }
+
+    if (inTable && line) {
+      const cells = line.split(',').map((c) => c.trim());
+      if (cells.some((c) => c === '')) {
+        errors.push({
+          id: `err_tab_empty_${idx}`,
+          line: idx + 1,
+          severity: 'info',
+          category: 'tables',
+          title: 'Пустые ячейки в таблице',
+          message: 'По СТО п. 6.2.7 пустые ячейки таблицы не допускаются — при отсутствии данных ставится прочерк «-».',
+          ruleCode: 'STO-6.2.7',
+        });
+      }
+      continue;
+    }
+
+    if (inFence) continue;
+
+    // 1. Headings (STO 4.1.2, 4.1.5, 4.1.7)
     if (line.startsWith('#')) {
       const match = line.match(/^(#+)\s*(.*)$/);
       if (match) {
         const level = match[1].length;
         const text = match[2].trim();
 
-        // Check empty heading
         if (!text) {
           errors.push({
             id: `err_h_empty_${idx}`,
@@ -24,11 +75,10 @@ export function lintDocument(markdown: string, parseResult: ParseResult): LintMe
             category: 'headings',
             title: 'Пустой заголовок',
             message: `Заголовок уровня ${level} не содержит текста.`,
-            ruleCode: 'GOST-7.32-H1',
+            ruleCode: 'STO-4.1.5',
           });
         }
 
-        // Check trailing dot in heading
         if (text.endsWith('.')) {
           errors.push({
             id: `err_h_dot_${idx}`,
@@ -36,29 +86,24 @@ export function lintDocument(markdown: string, parseResult: ParseResult): LintMe
             severity: 'error',
             category: 'headings',
             title: 'Точка в конце заголовка',
-            message: `По ГОСТ 7.32-2017 п. 6.3 точку в конце заголовка ставить запрещено. Заголовок: "${text}"`,
-            ruleCode: 'GOST-7.32-H2',
+            message: `По СТО 02068410-004-2018 п. 4.1.5 точку в конце заголовка ставить не допускается: "${text}".`,
+            ruleCode: 'STO-4.1.5',
           });
         }
 
-        // Check structural heading case (Введение -> ВВЕДЕНИЕ)
-        const upper = text.toUpperCase();
-        if (
-          ['ВВЕДЕНИЕ', 'ЗАКЛЮЧЕНИЕ', 'СОДЕРЖАНИЕ', 'СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ'].includes(upper) &&
-          text !== upper
-        ) {
+        const upper = text.replace(/\.+$/, '').toUpperCase();
+        if (STRUCTURAL_HEADINGS.has(upper) && text.replace(/\.+$/, '') !== upper) {
           errors.push({
             id: `err_h_case_${idx}`,
             line: idx + 1,
             severity: 'warning',
             category: 'headings',
-            title: 'Регистр структурного заголовка',
-            message: `Структурный заголовок "${text}" по ГОСТ рекомендуется писать ПРОПИСНЫМИ буквами: "${upper}".`,
-            ruleCode: 'GOST-7.32-H3',
+            title: 'Регистр структурного элемента',
+            message: `Структурный заголовок "${text}" по СТО п. 4.1.2 следует печатать ПРОПИСНЫМИ буквами: "${upper}".`,
+            ruleCode: 'STO-4.1.2',
           });
         }
 
-        // Check level skip (e.g. from 1 to 3)
         if (level > lastHeadingLevel + 1 && lastHeadingLevel > 0) {
           errors.push({
             id: `err_h_skip_${idx}`,
@@ -66,191 +111,156 @@ export function lintDocument(markdown: string, parseResult: ParseResult): LintMe
             severity: 'warning',
             category: 'headings',
             title: 'Пропуск уровня заголовка',
-            message: `Переход с уровня ${lastHeadingLevel} сразу на уровень ${level}. Рекомендуется соблюдать строгую иерархию (1 -> 1.1 -> 1.1.1).`,
-            ruleCode: 'GOST-7.32-H4',
+            message: `Переход с уровня ${lastHeadingLevel} сразу на уровень ${level}. Соблюдайте иерархию 1 → 1.1 → 1.1.1 (п. 4.1.7).`,
+            ruleCode: 'STO-4.1.7',
           });
         }
         lastHeadingLevel = level;
       }
+      continue;
     }
-  }
 
-  // 2. Lists checks
-  for (let idx = 0; idx < lines.length; idx++) {
-    const line = lines[idx].trim();
-    const isListItem = /^[-*•]\s+/.test(line) || /^([а-яёa-z]|\d+)[\.\)]\s+/i.test(line);
+    // 2. Lists (STO 4.1.10 & Milchin-Cheltsova)
+    const lm = rawLine.match(LIST_ITEM_RE);
+    if (lm) {
+      const curIndent = indentLen(lm[1]);
+      const marker = lm[2];
+      const itemText = lm[3].trim();
 
-    if (isListItem) {
-      // Check if previous non-empty line ends with a colon
       let prevIdx = idx - 1;
       while (prevIdx >= 0 && !lines[prevIdx].trim()) {
         prevIdx--;
       }
-
-      if (prevIdx >= 0) {
+      if (prevIdx >= 0 && !LIST_ITEM_RE.test(lines[prevIdx])) {
         const prevLine = lines[prevIdx].trim();
-        const prevIsListItem = /^[-*•]\s+/.test(prevLine) || /^([а-яёa-z]|\d+)[\.\)]\s+/i.test(prevLine);
-
-        // If this is the first item of a list, check colon in preceding text
-        if (!prevIsListItem && !prevLine.endsWith(':')) {
+        if (!prevLine.endsWith(':') && !prevLine.startsWith('#')) {
           errors.push({
             id: `err_list_colon_${idx}`,
             line: prevIdx + 1,
             severity: 'warning',
             category: 'lists',
-            title: 'Отсутствует двоеточие перед списком',
-            message: `По ГОСТ перед перечислением в конце вводного предложения должно стоять двоеточие «:».`,
-            ruleCode: 'GOST-7.32-L1',
+            title: 'Отсутствует двоеточие перед перечислением',
+            message: 'Вводное предложение перед перечнем по СТО п. 4.1.10 заканчивается двоеточием «:».',
+            ruleCode: 'STO-4.1.10',
           });
         }
       }
 
-      // Check item starting case and ending punctuation
-      const textMatch = line.match(/^([-*•]|\d+[\.\)]|[а-яёa-z]\))\s+(.*)$/i);
-      if (textMatch) {
-        const itemText = textMatch[2].trim();
-        const firstChar = itemText.charAt(0);
+      const alphaMatch = marker.match(/^([а-яё])\)$/i);
+      if (alphaMatch && FORBIDDEN_RU_LETTERS.has(alphaMatch[1].toUpperCase())) {
+        errors.push({
+          id: `err_list_letter_${idx}`,
+          line: idx + 1,
+          severity: 'error',
+          category: 'lists',
+          title: `Запрещенная буква перечисления «${alphaMatch[1]}»`,
+          message: 'По СТО п. 4.1.10 запрещено использовать буквы ё, з, й, о, ч, ь, ы, ъ.',
+          ruleCode: 'STO-4.1.10',
+        });
+      }
 
-        // Check if starts with uppercase in bullet or alpha list
-        if (
-          (/^[-*•]/.test(line) || /^[а-яёa-z]\)/i.test(line)) &&
-          firstChar &&
-          firstChar === firstChar.toUpperCase() &&
-          /[А-ЯЁA-Z]/.test(firstChar)
-        ) {
+      const isParenOrDash = ['-', '*', '•', '—'].includes(marker) || marker.endsWith(')');
+      const firstChar = itemText.charAt(0);
+      if (
+        isParenOrDash &&
+        firstChar &&
+        firstChar === firstChar.toUpperCase() &&
+        /[А-ЯЁA-Z]/.test(firstChar)
+      ) {
+        errors.push({
+          id: `err_list_case_${idx}`,
+          line: idx + 1,
+          severity: 'warning',
+          category: 'lists',
+          title: 'Заглавная буква в элементе перечисления',
+          message: `Элементы с маркером "${marker}" начинаются со строчной буквы: "${itemText.slice(0, 26)}...".`,
+          ruleCode: 'STO-4.1.10',
+        });
+      }
+
+      let nxtIdx = idx + 1;
+      while (nxtIdx < lines.length && !lines[nxtIdx].trim()) {
+        nxtIdx++;
+      }
+      const nxtMatch = nxtIdx < lines.length ? lines[nxtIdx].match(LIST_ITEM_RE) : null;
+
+      if (nxtMatch) {
+        const nxtIndent = indentLen(nxtMatch[1]);
+        if (nxtIndent > curIndent) {
+          if (!itemText.endsWith(':')) {
+            errors.push({
+              id: `err_list_subcolon_${idx}`,
+              line: idx + 1,
+              severity: 'warning',
+              category: 'lists',
+              title: 'Ожидается двоеточие перед вложенным перечнем',
+              message: 'Перед вложенным перечислением элемент должен заканчиваться двоеточием «:».',
+              ruleCode: 'STO-4.1.10',
+            });
+          }
+        } else if (!itemText.endsWith(';') && !itemText.endsWith(',')) {
           errors.push({
-            id: `err_list_case_${idx}`,
+            id: `err_list_semi_${idx}`,
             line: idx + 1,
             severity: 'warning',
             category: 'lists',
-            title: 'Заглавная буква в элементе списка',
-            message: `Элементы перечисления должны начинаться со строчной (маленькой) буквы: "${itemText.slice(0, 25)}..."`,
-            ruleCode: 'GOST-7.32-L2',
+            title: 'Неверный знак в конце элемента списка',
+            message: 'Промежуточные пункты перечисления заканчиваются «;» (или «,» для простых элементов).',
+            ruleCode: 'STO-4.1.10',
           });
         }
-
-        // Check ending punctuation: should be ';' or '.'
-        const isNextLineListItem =
-          idx + 1 < lines.length &&
-          (/^[-*•]\s+/.test(lines[idx + 1].trim()) || /^([а-яёa-z]|\d+)[\.\)]\s+/i.test(lines[idx + 1].trim()));
-
-        if (isNextLineListItem) {
-          if (!itemText.endsWith(';')) {
-            errors.push({
-              id: `err_list_punct_${idx}`,
-              line: idx + 1,
-              severity: 'warning',
-              category: 'lists',
-              title: 'Пропущена точка с запятой в списке',
-              message: `Промежуточные пункты перечисления должны заканчиваться точкой с запятой «;». Найдено: "${itemText.slice(-3)}"`,
-              ruleCode: 'GOST-7.32-L3',
-            });
-          }
-        } else {
-          // Last item
-          if (!itemText.endsWith('.')) {
-            errors.push({
-              id: `err_list_end_${idx}`,
-              line: idx + 1,
-              severity: 'warning',
-              category: 'lists',
-              title: 'Пропущена точка в конце списка',
-              message: `Последний пункт перечисления должен заканчиваться точкой «.».`,
-              ruleCode: 'GOST-7.32-L4',
-            });
-          }
-        }
-      }
-    }
-  }
-
-  // 3. Figures checks
-  for (const block of parseResult.blocks) {
-    if (block.type === 'figure') {
-      if (!block.title || block.title.trim() === '') {
+      } else if (!itemText.endsWith('.')) {
         errors.push({
-          id: `err_fig_title_${block.figureNumber}`,
-          severity: 'error',
-          category: 'figures',
-          title: `Рисунок ${block.figureNumber} без подписи`,
-          message: `По ГОСТ 7.32 каждый рисунок должен иметь подрисуночную подпись и номер.`,
-          ruleCode: 'GOST-7.32-F1',
-        });
-      } else if (block.title.trim().endsWith('.')) {
-        errors.push({
-          id: `err_fig_dot_${block.figureNumber}`,
-          severity: 'error',
-          category: 'figures',
-          title: `Точка в конце названия рисунка ${block.figureNumber}`,
-          message: `В подписи рисунка точку в конце не ставят: "Рисунок ${block.figureNumber} – ${block.title.replace(/\.$/, '')}"`,
-          ruleCode: 'GOST-7.32-F2',
-        });
-      }
-    }
-  }
-
-  // 4. Tables checks
-  for (const block of parseResult.blocks) {
-    if (block.type === 'table') {
-      if (!block.title || block.title.trim() === '') {
-        errors.push({
-          id: `err_tab_title_${block.tableNumber}`,
+          id: `err_list_end_${idx}`,
+          line: idx + 1,
           severity: 'warning',
-          category: 'tables',
-          title: `Таблица ${block.tableNumber} без названия`,
-          message: `Рекомендуется указывать тематический заголовок таблицы: "Таблица ${block.tableNumber} – Название"`,
-          ruleCode: 'GOST-7.32-T1',
+          category: 'lists',
+          title: 'Пропущена точка в конце перечисления',
+          message: 'Последний элемент перечисления должен заканчиваться точкой «.».',
+          ruleCode: 'STO-4.1.10',
         });
-      } else if (block.title.trim().endsWith('.')) {
+      }
+    }
+
+    // 3. Figures (STO 6.1.8)
+    const figM = line.match(/^!\[(.*?)\]\((.*?)\)$/);
+    if (figM) {
+      const figTitle = figM[1].trim();
+      if (!figTitle) {
         errors.push({
-          id: `err_tab_dot_${block.tableNumber}`,
+          id: `err_fig_empty_${idx}`,
+          line: idx + 1,
           severity: 'error',
-          category: 'tables',
-          title: `Точка в конце названия таблицы ${block.tableNumber}`,
-          message: `В названии таблицы точку в конце не ставят: "Таблица ${block.tableNumber} – ${block.title.replace(/\.$/, '')}"`,
-          ruleCode: 'GOST-7.32-T2',
+          category: 'figures',
+          title: 'Иллюстрация без подписи',
+          message: 'По СТО п. 6.1.8 каждый рисунок должен иметь подрисуночную подпись без точки в конце.',
+          ruleCode: 'STO-6.1.8',
         });
-      }
-
-      // Check empty cells
-      let hasEmptyCell = false;
-      for (const row of block.rows) {
-        for (const cell of row) {
-          if (!cell || cell.trim() === '') {
-            hasEmptyCell = true;
-            break;
-          }
-        }
-        if (hasEmptyCell) break;
-      }
-
-      if (hasEmptyCell) {
+      } else if (figTitle.endsWith('.')) {
         errors.push({
-          id: `err_tab_empty_cell_${block.tableNumber}`,
-          severity: 'info',
-          category: 'tables',
-          title: `Пустые ячейки в таблице ${block.tableNumber}`,
-          message: `По ГОСТ 2.105 в пустых ячейках таблицы при отсутствии данных следует ставить прочерк «—».`,
-          ruleCode: 'GOST-7.32-T3',
+          id: `err_fig_dot_${idx}`,
+          line: idx + 1,
+          severity: 'error',
+          category: 'figures',
+          title: 'Точка в подписи рисунка',
+          message: 'По СТО п. 6.1.8 точка в конце наименования рисунка не ставится.',
+          ruleCode: 'STO-6.1.8',
         });
       }
     }
   }
 
-  // 5. Appendices checks (Forbidden letters: Ё, З, Й, О, Ч, Ь, Ъ, Ы)
-  const forbiddenLetters = new Set(['Ё', 'З', 'Й', 'О', 'Ч', 'Ь', 'Ъ', 'Ы']);
+  // 4. Appendices (STO 5.10.6)
   for (const block of parseResult.blocks) {
-    if (block.type === 'appendix') {
-      if (forbiddenLetters.has(block.letter.toUpperCase())) {
-        errors.push({
-          id: `err_app_letter_${block.letter}`,
-          severity: 'error',
-          category: 'headings',
-          title: `Недопустимая буква приложения: ${block.letter}`,
-          message: `По ГОСТ 7.32 п. 6.14 для обозначения приложений запрещено использовать буквы: Ё, З, Й, О, Ч, Ь, Ъ, Ы.`,
-          ruleCode: 'GOST-7.32-A1',
-        });
-      }
+    if (block.type === 'appendix' && FORBIDDEN_RU_LETTERS.has(block.letter.toUpperCase())) {
+      errors.push({
+        id: `err_app_letter_${block.letter}`,
+        severity: 'error',
+        category: 'headings',
+        title: `Недопустимая буква приложения: ${block.letter}`,
+        message: 'По СТО п. 5.10.6 запрещено использовать буквы Ё, З, Й, О, Ч, Ь, Ъ, Ы.',
+        ruleCode: 'STO-5.10.6',
+      });
     }
   }
 

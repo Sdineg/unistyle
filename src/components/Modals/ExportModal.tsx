@@ -1,146 +1,232 @@
 import React from 'react';
 import { Modal } from '../UI/Modal';
-import { FileText, Download, Code, Printer, Sparkles } from 'lucide-react';
+import {
+  FileText,
+  Download,
+  Code,
+  Printer,
+  FileArchive,
+  FileCheck2,
+  Loader2,
+  LogIn,
+} from 'lucide-react';
 import { saveAs } from 'file-saver';
 
 interface ExportModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onExportDocx: () => void;
+  isAuthenticated: boolean;
+  activeProjectId: string | null;
   markdown: string;
+  onClientExportDocx: () => void;
+  onServerExport: (format: 'docx' | 'pdf' | 'zip' | 'md_base64') => Promise<void>;
+  isExporting: boolean;
+  onOpenAuth: () => void;
 }
 
 export const ExportModal: React.FC<ExportModalProps> = ({
   isOpen,
   onClose,
-  onExportDocx,
+  isAuthenticated,
+  activeProjectId,
   markdown,
+  onClientExportDocx,
+  onServerExport,
+  isExporting,
+  onOpenAuth,
 }) => {
-  const handleExportMarkdownWithBase64 = () => {
+  const canUseBackend = isAuthenticated && !!activeProjectId;
+
+  const handleClientMarkdownBase64 = () => {
     const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
-    saveAs(blob, 'document-gost-full.md');
+    saveAs(blob, 'document-sto-sgau-full.md');
     onClose();
   };
 
-  const handleExportCleanMarkdown = () => {
-    // Replace giant base64 data URLs with clean image placeholders
+  const handleClientCleanMarkdown = () => {
     const clean = markdown.replace(
       /!\[(.*?)\]\(data:image\/[^;]+;base64,[^)]+\)/g,
       '![$1](./images/illustration.png)'
     );
     const blob = new Blob([clean], { type: 'text/markdown;charset=utf-8' });
-    saveAs(blob, 'document-gost-clean.md');
+    saveAs(blob, 'document-sto-sgau-clean.md');
     onClose();
   };
 
   const handlePrintPdf = () => {
     onClose();
-    setTimeout(() => {
-      window.print();
-    }, 200);
+    setTimeout(() => window.print(), 200);
+  };
+
+  const runServer = async (fmt: 'docx' | 'pdf' | 'zip' | 'md_base64') => {
+    await onServerExport(fmt);
+    onClose();
   };
 
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="Экспорт документа"
-      subtitle="Выберите целевой формат для сохранения вашей работы"
+      title="Экспорт и сборка документа (СТО СГАУ)"
+      subtitle={
+        canUseBackend
+          ? 'Все собранные файлы автоматически сохраняются в вашем Личном кабинете и скачиваются'
+          : 'Гостевой экспорт на стороне браузера'
+      }
       maxWidth="md"
     >
-      <div className="space-y-3">
-        {/* DOCX button */}
+      <div className="space-y-2.5">
+        {!canUseBackend && (
+          <div className="p-3 bg-brand-50 border border-brand-200 rounded-xl flex items-center justify-between gap-3">
+            <div className="text-xs text-brand-900">
+              Войдите в аккаунт, чтобы файлы <strong>.docx</strong>, <strong>.pdf</strong> и{' '}
+              <strong>.zip</strong> сохранялись в Личном кабинете с просмотром PDF.
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenAuth();
+              }}
+              className="px-3 py-1.5 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-bold flex items-center gap-1 shrink-0"
+            >
+              <LogIn className="w-3.5 h-3.5" /> Войти
+            </button>
+          </div>
+        )}
+
+        {/* DOCX */}
         <button
           type="button"
+          disabled={isExporting}
           onClick={() => {
-            onExportDocx();
-            onClose();
+            if (canUseBackend) {
+              runServer('docx');
+            } else {
+              onClientExportDocx();
+              onClose();
+            }
           }}
-          className="w-full p-4 bg-gradient-to-r from-brand-600/30 to-brand-500/20 hover:from-brand-600/40 hover:to-brand-500/30 border border-brand-500/50 rounded-2xl flex items-center justify-between text-left group transition-all"
+          className="w-full p-3.5 bg-brand-50 hover:bg-brand-100/70 border border-brand-200 rounded-2xl flex items-center justify-between text-left transition-all disabled:opacity-50"
         >
-          <div className="flex items-center gap-3.5">
-            <div className="w-11 h-11 rounded-xl bg-brand-500 text-white flex items-center justify-center shadow-lg shadow-brand-500/30">
-              <FileText className="w-6 h-6" />
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-brand-600 text-white flex items-center justify-center shrink-0">
+              {isExporting ? <Loader2 className="w-5 h-5 animate-spin" /> : <FileText className="w-5 h-5" />}
             </div>
             <div>
-              <div className="text-sm font-semibold text-white flex items-center gap-2">
+              <div className="text-sm font-bold text-ink flex items-center gap-2">
                 Документ Word (.docx)
-                <span className="text-[10px] px-2 py-0.5 rounded-full bg-brand-400/20 text-brand-300 font-normal">
-                  Рекомендуется
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-brand-600 text-white font-semibold">
+                  СТО СГАУ
                 </span>
               </div>
-              <div className="text-xs text-slate-300 mt-0.5">
-                Times New Roman 14pt, интервал 1.5, поля 30-15-20-20, таблицы, титульник
+              <div className="text-xs text-muted mt-0.5">
+                {canUseBackend
+                  ? 'Сборка на сервере + PDF-превью в ЛК + вклейка .docx-титульника'
+                  : 'Times New Roman 14pt, 30/15/20/20 мм, нумерация снизу по центру'}
               </div>
             </div>
           </div>
-          <Download className="w-5 h-5 text-brand-400 group-hover:translate-y-0.5 transition-transform" />
+          <Download className="w-4 h-4 text-brand-700 shrink-0" />
         </button>
+
+        {/* Server PDF */}
+        {canUseBackend && (
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={() => runServer('pdf')}
+            className="w-full p-3.5 bg-canvas hover:bg-subtle border border-line rounded-xl flex items-center justify-between text-left transition-all disabled:opacity-50"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 flex items-center justify-center shrink-0">
+                <FileCheck2 className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="text-sm font-bold text-ink">Готовый PDF-документ (LibreOffice)</div>
+                <div className="text-xs text-muted">
+                  Конвертация через LibreOffice с сохранением в ЛК
+                </div>
+              </div>
+            </div>
+            <Download className="w-4 h-4 text-muted shrink-0" />
+          </button>
+        )}
+
+        {/* ZIP archive (.md + images) */}
+        {canUseBackend ? (
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={() => runServer('zip')}
+            className="w-full p-3.5 bg-canvas hover:bg-subtle border border-line rounded-xl flex items-center justify-between text-left transition-all disabled:opacity-50"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+                <FileArchive className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="text-sm font-bold text-ink">ZIP-архив (Markdown + папка images/)</div>
+                <div className="text-xs text-muted">
+                  Исходный .md файл с отдельными изображениями проекта
+                </div>
+              </div>
+            </div>
+            <Download className="w-4 h-4 text-muted shrink-0" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={handleClientCleanMarkdown}
+            className="w-full p-3.5 bg-canvas hover:bg-subtle border border-line rounded-xl flex items-center justify-between text-left transition-all"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+                <Code className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="text-sm font-bold text-ink">Чистый Markdown (.md)</div>
+                <div className="text-xs text-muted">Без встроенного Base64-кода картинок</div>
+              </div>
+            </div>
+            <Download className="w-4 h-4 text-muted shrink-0" />
+          </button>
+        )}
 
         {/* Markdown with Base64 */}
         <button
           type="button"
-          onClick={handleExportMarkdownWithBase64}
-          className="w-full p-3.5 bg-slate-800/50 hover:bg-slate-800 border border-slate-700/80 rounded-xl flex items-center justify-between text-left transition-all"
+          disabled={isExporting}
+          onClick={() => (canUseBackend ? runServer('md_base64') : handleClientMarkdownBase64())}
+          className="w-full p-3.5 bg-canvas hover:bg-subtle border border-line rounded-xl flex items-center justify-between text-left transition-all disabled:opacity-50"
         >
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-emerald-500/10 text-emerald-400 flex items-center justify-center">
+            <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
               <Code className="w-5 h-5" />
             </div>
             <div>
-              <div className="text-sm font-medium text-slate-200">
-                Markdown + вшитые иллюстрации (Base64)
-              </div>
-              <div className="text-xs text-slate-400">
-                Единый автономный .md файл со всеми картинками внутри
-              </div>
+              <div className="text-sm font-bold text-ink">Markdown + изображения в Base64 (.md)</div>
+              <div className="text-xs text-muted">Единый автономный текстовый файл со всеми картинками</div>
             </div>
           </div>
-          <Download className="w-4 h-4 text-slate-400" />
+          <Download className="w-4 h-4 text-muted shrink-0" />
         </button>
 
-        {/* Clean Markdown */}
-        <button
-          type="button"
-          onClick={handleExportCleanMarkdown}
-          className="w-full p-3.5 bg-slate-800/50 hover:bg-slate-800 border border-slate-700/80 rounded-xl flex items-center justify-between text-left transition-all"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-purple-500/10 text-purple-400 flex items-center justify-center">
-              <Code className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="text-sm font-medium text-slate-200">
-                Чистый Markdown (.md)
-              </div>
-              <div className="text-xs text-slate-400">
-                Легковесный файл без тяжелых base64-кодов
-              </div>
-            </div>
-          </div>
-          <Download className="w-4 h-4 text-slate-400" />
-        </button>
-
-        {/* Print / PDF */}
+        {/* Browser Print */}
         <button
           type="button"
           onClick={handlePrintPdf}
-          className="w-full p-3.5 bg-slate-800/50 hover:bg-slate-800 border border-slate-700/80 rounded-xl flex items-center justify-between text-left transition-all"
+          className="w-full p-3.5 bg-canvas hover:bg-subtle border border-line rounded-xl flex items-center justify-between text-left transition-all"
         >
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-amber-500/10 text-amber-400 flex items-center justify-center">
+            <div className="w-10 h-10 rounded-xl bg-subtle border border-line text-ink flex items-center justify-center shrink-0">
               <Printer className="w-5 h-5" />
             </div>
             <div>
-              <div className="text-sm font-medium text-slate-200">
-                Печать / Сохранить как PDF
-              </div>
-              <div className="text-xs text-slate-400">
-                Прямая печать через системный диалог браузера с макетом A4
-              </div>
+              <div className="text-sm font-bold text-ink">Печать / Сохранить макет А4 через браузер</div>
+              <div className="text-xs text-muted">Быстрая печать текущего предпросмотра</div>
             </div>
           </div>
-          <Printer className="w-4 h-4 text-slate-400" />
         </button>
       </div>
     </Modal>

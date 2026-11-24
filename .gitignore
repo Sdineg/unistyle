@@ -12,6 +12,16 @@ dist
 dist-ssr
 *.local
 
+# Environment & storage
+.env
+backend/.env
+backend/storage
+backend/__pycache__
+**/__pycache__/
+*.py[cod]
+.venv
+venv/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

@@ -11,10 +11,7 @@ import {
   Image as ImageIcon,
   Sigma,
   BookMarked,
-  Layers,
-  Wand2,
   Bookmark,
-  FileCode,
 } from 'lucide-react';
 import { ContextHints } from './ContextHints';
 
@@ -26,7 +23,7 @@ interface EditorPaneProps {
   onOpenMathModal: () => void;
   onOpenBibModal: () => void;
   onOpenCheatsheet: () => void;
-  onAutoFix: () => void;
+  onDropImageFile?: (file: File) => Promise<string | null>;
   activeLine?: number;
 }
 
@@ -38,7 +35,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   onOpenMathModal,
   onOpenBibModal,
   onOpenCheatsheet,
-  onAutoFix,
+  onDropImageFile,
   activeLine,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -49,7 +46,6 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   const lines = value.split('\n');
   const lineCount = lines.length;
 
-  // Track cursor position to feed contextual hints
   const updateCursorPosition = () => {
     if (!textareaRef.current) return;
     const pos = textareaRef.current.selectionStart;
@@ -59,14 +55,12 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     setCurrentLineText(lines[lineIndex - 1] || '');
   };
 
-  // Sync line numbers scrolling with textarea
   const handleScroll = () => {
     if (textareaRef.current && lineNumbersRef.current) {
       lineNumbersRef.current.scrollTop = textareaRef.current.scrollTop;
     }
   };
 
-  // Insert helper at cursor
   const insertTextAtCursor = (prefix: string, suffix = '', defaultText = '') => {
     const textarea = textareaRef.current;
     if (!textarea) return;
@@ -87,16 +81,22 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     }, 10);
   };
 
-  // Drag and drop image directly into textarea
-  const handleDrop = (e: React.DragEvent) => {
+  const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
       const file = e.dataTransfer.files[0];
       if (file.type.startsWith('image/')) {
+        const cleanName = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ');
+        if (onDropImageFile) {
+          const uploadedMd = await onDropImageFile(file);
+          if (uploadedMd) {
+            insertTextAtCursor(uploadedMd);
+            return;
+          }
+        }
         const reader = new FileReader();
         reader.onload = (event) => {
           const base64 = event.target?.result as string;
-          const cleanName = file.name.replace(/\.[^/.]+$/, '');
           insertTextAtCursor(`\n![${cleanName}](${base64})\n`);
         };
         reader.readAsDataURL(file);
@@ -104,7 +104,6 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     }
   };
 
-  // Focus specific line if requested by linter
   useEffect(() => {
     if (activeLine && textareaRef.current) {
       const linesArr = value.split('\n');
@@ -119,56 +118,52 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   }, [activeLine]);
 
   return (
-    <div className="flex-1 flex flex-col h-full bg-slate-900 border-r border-slate-800 overflow-hidden">
-      {/* Editor Toolbar */}
-      <div className="h-12 border-b border-slate-800 bg-slate-900/95 px-3 flex items-center justify-between shrink-0 overflow-x-auto gap-2 select-none">
-        {/* Headings group */}
+    <div className="flex-1 flex flex-col h-full bg-surface border-r border-line overflow-hidden">
+      {/* Clean Editorial Toolbar */}
+      <div className="h-11 border-b border-line bg-canvas/70 px-3 flex items-center justify-between shrink-0 overflow-x-auto gap-2 select-none">
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             title="Раздел (# 1 НАЗВАНИЕ)"
             onClick={() => insertTextAtCursor('\n# 1 ', '\n', 'НАЗВАНИЕ РАЗДЕЛА')}
-            className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg transition-colors flex items-center gap-1 text-xs font-semibold"
+            className="px-2 py-1 text-ink hover:bg-subtle rounded-lg transition-colors flex items-center gap-1 text-xs font-semibold"
           >
-            <Heading1 className="w-4 h-4 text-brand-400" />
+            <Heading1 className="w-3.5 h-3.5 text-brand-600" />
             <span className="hidden sm:inline">Раздел</span>
           </button>
           <button
             type="button"
             title="Подраздел (## 1.1 Название)"
             onClick={() => insertTextAtCursor('\n## 1.1 ', '\n', 'Название подраздела')}
-            className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg transition-colors flex items-center gap-1 text-xs font-semibold"
+            className="px-2 py-1 text-ink hover:bg-subtle rounded-lg transition-colors flex items-center gap-1 text-xs font-semibold"
           >
-            <Heading2 className="w-4 h-4 text-brand-400" />
+            <Heading2 className="w-3.5 h-3.5 text-brand-600" />
             <span className="hidden sm:inline">Подраздел</span>
           </button>
           <button
             type="button"
             title="Пункт (### 1.1.1 Название)"
             onClick={() => insertTextAtCursor('\n### 1.1.1 ', '\n', 'Название пункта')}
-            className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
+            className="p-1.5 text-ink hover:bg-subtle rounded-lg transition-colors"
           >
-            <Heading3 className="w-4 h-4 text-brand-400" />
+            <Heading3 className="w-3.5 h-3.5 text-brand-600" />
           </button>
         </div>
 
-        <div className="h-4 w-px bg-slate-800 shrink-0" />
+        <div className="h-4 w-px bg-line shrink-0" />
 
-        {/* Structural headings dropdown / quick buttons */}
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            title="ВВЕДЕНИЕ"
             onClick={() => insertTextAtCursor('\n# ВВЕДЕНИЕ\n\n')}
-            className="px-2 py-1 text-[11px] font-semibold text-slate-300 hover:text-white hover:bg-slate-800 rounded transition-colors"
+            className="px-2 py-1 text-[11px] font-semibold text-muted hover:text-ink hover:bg-subtle rounded-lg transition-colors"
           >
             Введение
           </button>
           <button
             type="button"
-            title="ЗАКЛЮЧЕНИЕ"
             onClick={() => insertTextAtCursor('\n# ЗАКЛЮЧЕНИЕ\n\n')}
-            className="px-2 py-1 text-[11px] font-semibold text-slate-300 hover:text-white hover:bg-slate-800 rounded transition-colors"
+            className="px-2 py-1 text-[11px] font-semibold text-muted hover:text-ink hover:bg-subtle rounded-lg transition-colors"
           >
             Заключение
           </button>
@@ -176,109 +171,99 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
             type="button"
             title="Динамическое содержание (:::toc)"
             onClick={() => insertTextAtCursor('\n:::toc\n')}
-            className="px-2 py-1 text-[11px] font-semibold text-brand-300 hover:text-white hover:bg-slate-800 rounded transition-colors flex items-center gap-1"
+            className="px-2 py-1 text-[11px] font-semibold text-brand-700 hover:bg-brand-50 rounded-lg transition-colors flex items-center gap-1"
           >
             <Bookmark className="w-3 h-3" />
             Содержание
           </button>
         </div>
 
-        <div className="h-4 w-px bg-slate-800 shrink-0" />
+        <div className="h-4 w-px bg-line shrink-0" />
 
-        {/* Text styling */}
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
-            title="Жирный шрифт (**текст**)"
+            title="Жирный (**текст**)"
             onClick={() => insertTextAtCursor('**', '**', 'жирный текст')}
-            className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
+            className="p-1.5 text-muted hover:text-ink hover:bg-subtle rounded-lg transition-colors"
           >
-            <Bold className="w-4 h-4" />
+            <Bold className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             title="Курсив (*текст*)"
             onClick={() => insertTextAtCursor('*', '*', 'курсив')}
-            className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
+            className="p-1.5 text-muted hover:text-ink hover:bg-subtle rounded-lg transition-colors"
           >
-            <Italic className="w-4 h-4" />
+            <Italic className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            title="Список ГОСТ (тире)"
-            onClick={() => insertTextAtCursor('\n— ', ';\n— пункт 2.')}
-            className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
+            title="Перечисление с дефисом по СТО"
+            onClick={() => insertTextAtCursor('\n- ', ';\n- второй элемент.')}
+            className="p-1.5 text-muted hover:text-ink hover:bg-subtle rounded-lg transition-colors"
           >
-            <List className="w-4 h-4" />
+            <List className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            title="Нумерованный список ГОСТ (а) б) или 1) 2))"
-            onClick={() => insertTextAtCursor('\nа) ', ';\nб) пункт 2.')}
-            className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
+            title="Буквенное перечисление по СТО (а) б))"
+            onClick={() => insertTextAtCursor('\nа) ', ';\nб) второй элемент.')}
+            className="p-1.5 text-muted hover:text-ink hover:bg-subtle rounded-lg transition-colors"
           >
-            <ListOrdered className="w-4 h-4" />
+            <ListOrdered className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        <div className="h-4 w-px bg-slate-800 shrink-0" />
+        <div className="h-4 w-px bg-line shrink-0" />
 
-        {/* Advanced Modals group */}
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={onOpenTableModal}
-            className="px-2 py-1 text-xs font-medium text-slate-200 hover:text-white hover:bg-slate-800 rounded-lg transition-colors flex items-center gap-1.5 border border-slate-700/60"
-            title="Вставить таблицу из CSV с настройкой колонок"
+            className="px-2 py-1 text-xs font-semibold text-ink hover:bg-subtle rounded-lg transition-colors flex items-center gap-1 border border-line bg-surface"
           >
-            <TableIcon className="w-3.5 h-3.5 text-brand-400" />
-            <span>Таблица CSV</span>
+            <TableIcon className="w-3.5 h-3.5 text-brand-600" />
+            <span>Таблица</span>
           </button>
-
           <button
             type="button"
             onClick={onOpenImageModal}
-            className="px-2 py-1 text-xs font-medium text-slate-200 hover:text-white hover:bg-slate-800 rounded-lg transition-colors flex items-center gap-1.5 border border-slate-700/60"
-            title="Загрузить изображение и сохранить в библиотеку"
+            className="px-2 py-1 text-xs font-semibold text-ink hover:bg-subtle rounded-lg transition-colors flex items-center gap-1 border border-line bg-surface"
           >
-            <ImageIcon className="w-3.5 h-3.5 text-brand-400" />
+            <ImageIcon className="w-3.5 h-3.5 text-brand-600" />
             <span>Рисунок</span>
           </button>
-
           <button
             type="button"
             onClick={onOpenMathModal}
-            className="px-2 py-1 text-xs font-medium text-slate-200 hover:text-white hover:bg-slate-800 rounded-lg transition-colors flex items-center gap-1.5 border border-slate-700/60"
-            title="Математическая формула LaTeX с живым KaTeX"
+            className="px-2 py-1 text-xs font-semibold text-ink hover:bg-subtle rounded-lg transition-colors flex items-center gap-1 border border-line bg-surface"
           >
-            <Sigma className="w-3.5 h-3.5 text-brand-400" />
+            <Sigma className="w-3.5 h-3.5 text-brand-600" />
             <span>LaTeX</span>
           </button>
-
           <button
             type="button"
             onClick={onOpenBibModal}
-            className="px-2 py-1 text-xs font-medium text-slate-200 hover:text-white hover:bg-slate-800 rounded-lg transition-colors flex items-center gap-1.5 border border-slate-700/60"
-            title="Мастер источников по ГОСТ 7.0.5"
+            className="px-2 py-1 text-xs font-semibold text-ink hover:bg-subtle rounded-lg transition-colors flex items-center gap-1 border border-line bg-surface"
           >
-            <BookMarked className="w-3.5 h-3.5 text-brand-400" />
+            <BookMarked className="w-3.5 h-3.5 text-brand-600" />
             <span>Источник</span>
           </button>
         </div>
       </div>
 
-      {/* Editor Main Text Area with Line Numbers */}
-      <div className="flex-1 flex relative overflow-hidden bg-slate-950 font-mono text-xs">
-        {/* Line Numbers */}
+      {/* Main Editor Area */}
+      <div className="flex-1 flex relative overflow-hidden bg-surface font-mono text-[13px]">
         <div
           ref={lineNumbersRef}
-          className="w-12 py-4 select-none text-right pr-3 text-slate-600 bg-slate-950/80 border-r border-slate-800/80 overflow-hidden shrink-0 font-mono"
+          className="w-12 py-4 select-none text-right pr-3 text-muted/50 bg-canvas/50 border-r border-line overflow-hidden shrink-0 font-mono"
         >
           {Array.from({ length: lineCount }).map((_, idx) => (
             <div
               key={idx}
               className={`leading-6 h-6 transition-colors ${
-                idx + 1 === cursorLine ? 'text-brand-400 font-bold' : ''
+                idx + 1 === cursorLine ? 'text-brand-600 font-bold' : ''
               }`}
             >
               {idx + 1}
@@ -286,7 +271,6 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           ))}
         </div>
 
-        {/* Textarea */}
         <textarea
           ref={textareaRef}
           value={value}
@@ -298,13 +282,12 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           onClick={updateCursorPosition}
           onScroll={handleScroll}
           onDrop={handleDrop}
-          placeholder="Начните писать разметку работы здесь или используйте кнопки панели..."
-          className="flex-1 h-full py-4 px-4 bg-transparent text-slate-100 placeholder-slate-600 resize-none focus:outline-none font-mono leading-6 selection:bg-brand-600/40 selection:text-white overflow-y-auto"
+          placeholder="Начните ввод текста документа в расширенном Markdown или вставьте элементы с панели..."
+          className="flex-1 h-full py-4 px-5 bg-transparent text-ink placeholder-muted/40 resize-none focus:outline-none font-mono leading-6 selection:bg-brand-100 selection:text-brand-900 overflow-y-auto"
           spellCheck={false}
         />
       </div>
 
-      {/* Bottom Contextual Hints Bar */}
       <ContextHints
         currentLineText={currentLineText}
         cursorLine={cursorLine}
