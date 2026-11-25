@@ -8,9 +8,11 @@ import psycopg2
 from app.config import get_settings
 
 settings = get_settings()
+# psycopg2 не понимает SQLAlchemy-префикс диалекта (+psycopg2)
+dsn = settings.DATABASE_SYNC_URL.replace('postgresql+psycopg2://', 'postgresql://')
 for attempt in range(30):
     try:
-        conn = psycopg2.connect(settings.DATABASE_SYNC_URL)
+        conn = psycopg2.connect(dsn)
         conn.close()
         print("PostgreSQL is ready!")
         break
