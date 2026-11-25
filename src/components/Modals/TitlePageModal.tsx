@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Modal } from '../UI/Modal';
 import { ProjectAssetItem, TitlePageConfig } from '../../types/document';
 import { parseUploadedTitleDocx } from '../../core/titlePageParser';
@@ -30,13 +30,15 @@ export const TitlePageModal: React.FC<TitlePageModalProps> = ({
   );
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && !wasOpenRef.current) {
       setFormData({ ...config });
       setActiveTab(config.useUploadedDocx ? 'upload' : 'form');
       setUploadError(null);
     }
+    wasOpenRef.current = isOpen;
   }, [isOpen, config]);
 
   const handleFieldChange = (field: keyof TitlePageConfig, val: any) => {

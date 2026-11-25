@@ -65,12 +65,13 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     const textarea = textareaRef.current;
     if (!textarea) return;
 
+    const currentVal = textarea.value;
     const start = textarea.selectionStart;
     const end = textarea.selectionEnd;
-    const selectedText = value.substring(start, end) || defaultText;
+    const selectedText = currentVal.substring(start, end) || defaultText;
 
     const replacement = prefix + selectedText + suffix;
-    const newValue = value.substring(0, start) + replacement + value.substring(end);
+    const newValue = currentVal.substring(0, start) + replacement + currentVal.substring(end);
     onChange(newValue);
 
     setTimeout(() => {

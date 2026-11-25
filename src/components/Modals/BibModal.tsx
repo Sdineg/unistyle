@@ -323,8 +323,8 @@ export const BibModal: React.FC<BibModalProps> = ({
             </div>
 
             {type === 'article' && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                <div className="sm:col-span-2">
+              <div className="space-y-2.5">
+                <div>
                   <label className="block text-xs font-semibold text-ink mb-1">Журнал / Сборник:</label>
                   <input
                     type="text"
@@ -333,23 +333,37 @@ export const BibModal: React.FC<BibModalProps> = ({
                     className="w-full px-3 py-1.5 bg-canvas border border-line rounded-lg text-xs text-ink"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-ink mb-1">Том / Номер:</label>
-                  <input
-                    type="text"
-                    value={issue}
-                    onChange={(e) => setIssue(e.target.value)}
-                    className="w-full px-3 py-1.5 bg-canvas border border-line rounded-lg text-xs text-ink"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-ink mb-1">Страницы (С.):</label>
-                  <input
-                    type="text"
-                    value={pages}
-                    onChange={(e) => setPages(e.target.value)}
-                    className="w-full px-3 py-1.5 bg-canvas border border-line rounded-lg text-xs text-ink"
-                  />
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-ink mb-1">Том (Т.):</label>
+                    <input
+                      type="text"
+                      value={volume}
+                      onChange={(e) => setVolume(e.target.value)}
+                      placeholder="48"
+                      className="w-full px-3 py-1.5 bg-canvas border border-line rounded-lg text-xs text-ink"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-ink mb-1">Номер (№):</label>
+                    <input
+                      type="text"
+                      value={issue}
+                      onChange={(e) => setIssue(e.target.value)}
+                      placeholder="3"
+                      className="w-full px-3 py-1.5 bg-canvas border border-line rounded-lg text-xs text-ink"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-ink mb-1">Страницы (С.):</label>
+                    <input
+                      type="text"
+                      value={pages}
+                      onChange={(e) => setPages(e.target.value)}
+                      placeholder="12–24"
+                      className="w-full px-3 py-1.5 bg-canvas border border-line rounded-lg text-xs text-ink"
+                    />
+                  </div>
                 </div>
               </div>
             )}

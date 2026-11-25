@@ -111,17 +111,41 @@ export const App: React.FC = () => {
 
   // Save guest draft to localStorage ONLY when in guest mode
   useEffect(() => {
-    if (!isAuthenticated || !activeProjectId) {
+    if (!isAuthenticated) {
       localStorage.setItem(GUEST_MD_KEY, markdown);
     }
-  }, [markdown, isAuthenticated, activeProjectId]);
+  }, [markdown, isAuthenticated]);
 
   useEffect(() => {
-    if (!isAuthenticated || !activeProjectId) {
+    if (!isAuthenticated) {
       const serializable = { ...titleConfig, uploadedDocxData: undefined };
       localStorage.setItem(GUEST_TITLE_KEY, JSON.stringify(serializable));
     }
-  }, [titleConfig, isAuthenticated, activeProjectId]);
+  }, [titleConfig, isAuthenticated]);
+
+  // Refresh only server assets (and optionally uploaded title metadata) without overwriting unsaved markdown
+  const refreshProjectAssets = useCallback(
+    async (projectId: string, syncTitleMetadata = false) => {
+      try {
+        const detail = await apiGetProject(projectId);
+        setServerAssets(detail.assets);
+        if (syncTitleMetadata) {
+          const titleAsset = detail.assets.find((a) => a.asset_type === 'title_docx');
+          setTitleConfig((prev) => ({
+            ...prev,
+            useUploadedDocx: detail.use_uploaded_title,
+            uploadedFileName: titleAsset?.original_filename || undefined,
+            uploadedHtmlPreview: titleAsset?.html_preview || undefined,
+            uploadedAssetId: titleAsset?.id || undefined,
+            uploadedDocxData: null,
+          }));
+        }
+      } catch (err: any) {
+        notify(err.message || 'Не удалось обновить файлы проекта', 'error');
+      }
+    },
+    [notify]
+  );
 
   // Load project from backend
   const loadServerProject = useCallback(
@@ -320,7 +344,7 @@ export const App: React.FC = () => {
     try {
       const cleanName = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ');
       const asset = await apiUploadProjectImage(activeProjectId, file, cleanName);
-      await loadServerProject(activeProjectId);
+      await refreshProjectAssets(activeProjectId);
       notify('Изображение загружено в проект', 'success');
       return `\n![${asset.caption || cleanName}](asset://${asset.id})\n`;
     } catch (err: any) {
@@ -366,7 +390,16 @@ export const App: React.FC = () => {
     setView('editor');
     const savedGuestMd = localStorage.getItem(GUEST_MD_KEY) || DEFAULT_MARKDOWN;
     setMarkdown(savedGuestMd);
-    setTitleConfig(DEFAULT_TITLE_PAGE);
+    const savedGuestTitleRaw = localStorage.getItem(GUEST_TITLE_KEY);
+    if (savedGuestTitleRaw) {
+      try {
+        setTitleConfig({ ...DEFAULT_TITLE_PAGE, ...JSON.parse(savedGuestTitleRaw) });
+      } catch {
+        setTitleConfig(DEFAULT_TITLE_PAGE);
+      }
+    } else {
+      setTitleConfig(DEFAULT_TITLE_PAGE);
+    }
     notify('Вы вышли из аккаунта', 'info');
   };
 
@@ -425,12 +458,25 @@ export const App: React.FC = () => {
           activeProjectId={activeProjectId}
           onOpenProject={(pid) => loadServerProject(pid, true)}
           onNewProjectCreated={(pid) => loadServerProject(pid, true)}
-          onProjectDeleted={(pid) => {
-            if (pid === activeProjectId) {
-              setActiveProjectId(null);
-              setActiveProjectTitle(null);
+          onProjectDeleted={async (pid) => {
+            if (pid !== activeProjectId) return;
+            setActiveProjectId(null);
+            setActiveProjectTitle(null);
+            setServerAssets([]);
+            try {
+              const remaining = await apiListProjects();
+              if (remaining.length > 0) {
+                await loadServerProject(remaining[0].id);
+                return;
+              }
+            } catch {
+              // ignore list error
             }
+            skipNextAutosaveRef.current = true;
+            setMarkdown(DEFAULT_MARKDOWN);
+            setTitleConfig(DEFAULT_TITLE_PAGE);
           }}
+          onLogout={handleLogout}
           onNotify={notify}
         />
       ) : (
@@ -466,7 +512,7 @@ export const App: React.FC = () => {
             <div
               style={{ width: `${splitRatio}%` }}
               className={`editor-pane-container h-full flex flex-col ${
-                mobileTab === 'editor' ? 'flex !w-full md:!w-auto' : 'hidden md:flex'
+                mobileTab === 'editor' ? 'flex max-md:!w-full' : 'hidden md:flex'
               }`}
             >
               <EditorPane
@@ -511,7 +557,7 @@ export const App: React.FC = () => {
             <div
               style={{ width: `${100 - splitRatio}%` }}
               className={`preview-pane-container h-full flex flex-col ${
-                mobileTab === 'preview' ? 'flex !w-full md:!w-auto' : 'hidden md:flex'
+                mobileTab === 'preview' ? 'flex max-md:!w-full' : 'hidden md:flex'
               }`}
             >
               <PreviewPane
@@ -546,7 +592,7 @@ export const App: React.FC = () => {
         activeProjectId={isAuthenticated ? activeProjectId : null}
         serverAssets={serverAssets}
         onAssetsChanged={() => {
-          if (activeProjectId) loadServerProject(activeProjectId);
+          if (activeProjectId) refreshProjectAssets(activeProjectId);
         }}
       />
 
@@ -571,7 +617,7 @@ export const App: React.FC = () => {
         activeProjectId={isAuthenticated ? activeProjectId : null}
         uploadedTitleAsset={uploadedTitleAsset}
         onAssetChanged={() => {
-          if (activeProjectId) loadServerProject(activeProjectId);
+          if (activeProjectId) refreshProjectAssets(activeProjectId, true);
         }}
       />
 

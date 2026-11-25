@@ -10,8 +10,7 @@ import {
   RotateCcw,
   LogIn,
   LogOut,
-  FolderOpen,
-  Edit3,
+  ArrowLeft,
   Loader2,
 } from 'lucide-react';
 import { ParseResult } from '../core/parser';
@@ -61,9 +60,14 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <header className="h-14 border-b border-line bg-surface/95 backdrop-blur-md px-3 sm:px-5 flex items-center justify-between gap-3 shrink-0 select-none z-30">
-      {/* Left: Brand & View Switcher */}
+      {/* Left: Brand & Back-to-editor action when in Cabinet */}
       <div className="flex items-center gap-3 min-w-0">
-        <div className="flex items-center gap-2.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => onChangeView('editor')}
+          title={view === 'cabinet' ? 'Перейти в редактор' : undefined}
+          className="flex items-center gap-2.5 shrink-0 text-left hover:opacity-90 transition-opacity"
+        >
           <div className="w-9 h-9 rounded-xl bg-brand-600 text-white flex items-center justify-center shadow-sm">
             <FileText className="w-4 h-4" />
           </div>
@@ -80,34 +84,18 @@ export const Header: React.FC<HeaderProps> = ({
                 : 'Гостевая песочница'}
             </div>
           </div>
-        </div>
+        </button>
 
-        {/* Navigation switcher */}
-        <div className="flex items-center bg-subtle p-1 rounded-xl border border-line shrink-0">
+        {view === 'cabinet' && (
           <button
             type="button"
             onClick={() => onChangeView('editor')}
-            className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-              view === 'editor' ? 'bg-surface text-ink shadow-sm' : 'text-muted hover:text-ink'
-            }`}
+            className="px-2.5 py-1.5 rounded-xl bg-subtle hover:bg-line/70 text-xs font-semibold text-ink border border-line flex items-center gap-1.5 transition-colors shrink-0"
           >
-            <Edit3 className="w-3.5 h-3.5" />
-            <span>Редактор</span>
+            <ArrowLeft className="w-3.5 h-3.5 text-brand-600" />
+            <span>К редактору</span>
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (!user) onOpenAuthModal();
-              else onChangeView('cabinet');
-            }}
-            className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-              view === 'cabinet' ? 'bg-surface text-ink shadow-sm' : 'text-muted hover:text-ink'
-            }`}
-          >
-            <FolderOpen className="w-3.5 h-3.5" />
-            <span>Личный кабинет</span>
-          </button>
-        </div>
+        )}
       </div>
 
       {/* Center: Compact Linter & Stats Pill (Editor view) */}
@@ -232,14 +220,18 @@ export const Header: React.FC<HeaderProps> = ({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => onChangeView('cabinet')}
-              className="hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-subtle hover:bg-line/70 text-xs font-semibold text-ink transition-colors"
-              title={user.email}
+              onClick={() => onChangeView(view === 'cabinet' ? 'editor' : 'cabinet')}
+              className={`flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors border ${
+                view === 'cabinet'
+                  ? 'bg-brand-50 text-brand-700 border-brand-200 ring-2 ring-brand-500/20'
+                  : 'bg-subtle hover:bg-line/70 text-ink border-transparent'
+              }`}
+              title={view === 'cabinet' ? 'Вернуться в редактор' : `Личный кабинет (${user.email})`}
             >
-              <span className="w-5 h-5 rounded-full bg-brand-600 text-white text-[10px] font-bold flex items-center justify-center">
+              <span className="w-5 h-5 rounded-full bg-brand-600 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
                 {user.full_name.charAt(0).toUpperCase()}
               </span>
-              <span className="max-w-[110px] truncate">{user.full_name.split(' ')[0]}</span>
+              <span className="hidden sm:inline max-w-[110px] truncate">{user.full_name.split(' ')[0]}</span>
             </button>
             <button
               type="button"

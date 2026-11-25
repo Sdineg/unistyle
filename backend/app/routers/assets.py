@@ -165,6 +165,7 @@ async def upload_title_docx(
     cfg["useUploadedDocx"] = True
     cfg["uploadedFileName"] = asset.original_filename
     cfg["uploadedHtmlPreview"] = html_preview
+    cfg["uploadedAssetId"] = str(asset_id)
     project.title_page_config = cfg
     project.use_uploaded_title = True
 
@@ -232,6 +233,7 @@ async def delete_asset(
         cfg["useUploadedDocx"] = False
         cfg["uploadedFileName"] = None
         cfg["uploadedHtmlPreview"] = None
+        cfg["uploadedAssetId"] = None
         project.title_page_config = cfg
         project.use_uploaded_title = False
 

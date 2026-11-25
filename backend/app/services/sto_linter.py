@@ -249,17 +249,6 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
                         "ruleCode": "STO-6.2.4",
                     }
                 )
-            elif t_title.endswith("."):
-                errors.append(
-                    {
-                        "id": f"err_tab_dot_{t_num}",
-                        "severity": "error",
-                        "category": "tables",
-                        "title": f"Точка в названии таблицы {t_num}",
-                        "message": "По СТО п. 6.2.4 точка в конце названия таблицы не ставится.",
-                        "ruleCode": "STO-6.2.4",
-                    }
-                )
         elif block["type"] == "appendix":
             if block["letter"].upper() in FORBIDDEN_RU_LETTERS:
                 errors.append(

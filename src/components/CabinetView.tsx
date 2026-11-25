@@ -40,6 +40,7 @@ interface CabinetViewProps {
   onOpenProject: (projectId: string) => void;
   onNewProjectCreated: (projectId: string) => void;
   onProjectDeleted: (projectId: string) => void;
+  onLogout: () => Promise<void> | void;
   onNotify: (msg: string, type?: 'success' | 'info' | 'error') => void;
 }
 
@@ -48,9 +49,10 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
   onOpenProject,
   onNewProjectCreated,
   onProjectDeleted,
+  onLogout,
   onNotify,
 }) => {
-  const { user, logout, updateProfile } = useAuth();
+  const { user, updateProfile } = useAuth();
   const [tab, setTab] = useState<'files' | 'projects' | 'profile' | 'admin'>('files');
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [files, setFiles] = useState<GeneratedFileItem[]>([]);
@@ -247,7 +249,7 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
 
             <button
               type="button"
-              onClick={logout}
+              onClick={onLogout}
               className="px-3.5 py-2 bg-surface hover:bg-rose-50 text-ink hover:text-rose-700 border border-line hover:border-rose-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors"
             >
               <LogOut className="w-3.5 h-3.5" /> Выйти
@@ -257,7 +259,7 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
 
         {/* Navigation Tabs & Search */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-1 bg-subtle p-1 rounded-xl border border-line w-fit">
+          <div className="flex flex-wrap items-center gap-1 bg-subtle p-1 rounded-xl border border-line w-fit">
             <button
               type="button"
               onClick={() => setTab('files')}
@@ -349,7 +351,7 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
                 <FileText className="w-10 h-10 text-muted/40 mx-auto" />
                 <div className="text-sm font-semibold text-ink">Пока нет обработанных файлов</div>
                 <p className="text-xs text-muted max-w-md mx-auto">
-                  Откройте любой проект в редакторе и нажмите «Собрать в ЛК / Скачать» — готовые DOCX и PDF сразу появятся здесь.
+                  Откройте любой проект в редакторе и нажмите «Собрать DOCX» (или выберите формат в меню экспорта) — готовые DOCX и PDF сразу появятся здесь.
                 </p>
               </div>
             ) : (
