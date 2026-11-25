@@ -42,6 +42,58 @@ export const STRUCTURAL_HEADINGS = new Set([
 const LIST_BULLET_RE = /^(\s*)[-*•—]\s+(.*)$/;
 const LIST_NUM_RE = /^(\s*)(\d+|[а-яёa-z])([\.\)])\s+(.*)$/i;
 
+function collectFencedBlock(
+  rawLines: string[],
+  startIdx: number
+): { innerLines: string[]; nextIdx: number; hasClose: boolean } {
+  const hasClosing = rawLines.slice(startIdx + 1).some((l) => l.trim().startsWith(':::'));
+  const innerLines: string[] = [];
+  let idx = startIdx + 1;
+
+  while (idx < rawLines.length) {
+    const trimmed = rawLines[idx].trim();
+    if (trimmed.startsWith(':::')) {
+      return { innerLines, nextIdx: idx + 1, hasClose: true };
+    }
+    if (!hasClosing && trimmed.startsWith('#')) {
+      return { innerLines, nextIdx: idx, hasClose: false };
+    }
+    innerLines.push(rawLines[idx]);
+    idx++;
+  }
+
+  return { innerLines, nextIdx: idx, hasClose: false };
+}
+
+export function computeHeadingPageMap(
+  blocks: ParsedBlock[],
+  titleEnabled: boolean
+): Map<string, number> {
+  const pageMap = new Map<string, number>();
+  let pageCounter = titleEnabled ? 2 : 1;
+  let hasBlocksOnPage = false;
+
+  for (const block of blocks) {
+    const isNewPageTrigger =
+      block.type === 'toc' ||
+      block.type === 'appendix' ||
+      block.type === 'bibliography' ||
+      (block.type === 'heading' && (block.level === 1 || block.isStructural));
+
+    if (isNewPageTrigger && hasBlocksOnPage) {
+      pageCounter++;
+      hasBlocksOnPage = false;
+    }
+
+    if (block.type === 'heading') {
+      pageMap.set(block.id, pageCounter);
+    }
+    hasBlocksOnPage = true;
+  }
+
+  return pageMap;
+}
+
 export function parseMarkdownToDocument(markdown: string): ParseResult {
   const blocks: ParsedBlock[] = [];
   const headings: HeadingBlock[] = [];
@@ -70,16 +122,9 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
 
     // 1. Table Block :::table ... :::
     if (line.startsWith(':::table')) {
-      const tableLines: string[] = [rawLine];
-      i++;
-      while (i < rawLines.length && !rawLines[i].trim().startsWith(':::')) {
-        tableLines.push(rawLines[i]);
-        i++;
-      }
-      if (i < rawLines.length && rawLines[i].trim().startsWith(':::')) {
-        tableLines.push(rawLines[i]);
-        i++;
-      }
+      const { innerLines, nextIdx, hasClose } = collectFencedBlock(rawLines, i);
+      const tableLines = [rawLine, ...innerLines, ...(hasClose ? [':::'] : [])];
+      i = nextIdx;
       tableCounter++;
       const tableBlock = parseCsvTable(tableLines.join('\n'), tableCounter);
       blocks.push(tableBlock);
@@ -88,16 +133,9 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
 
     // 2. Bibliography Block :::bib or :::bibliography
     if (line.startsWith(':::bib') || line.startsWith(':::bibliography')) {
-      const bibLines: string[] = [];
-      i++;
-      while (i < rawLines.length && !rawLines[i].trim().startsWith(':::')) {
-        bibLines.push(rawLines[i]);
-        i++;
-      }
-      if (i < rawLines.length && rawLines[i].trim().startsWith(':::')) {
-        i++;
-      }
-      const sources = parseBibBlock(bibLines.join('\n'));
+      const { innerLines, nextIdx } = collectFencedBlock(rawLines, i);
+      i = nextIdx;
+      const sources = parseBibBlock(innerLines.join('\n'));
       allBibSources = [...allBibSources, ...sources];
       blocks.push({
         type: 'bibliography',
@@ -116,15 +154,8 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
         | 'справочное';
       const appTitle = titleMatch ? titleMatch[1] : '';
 
-      const contentLines: string[] = [];
-      i++;
-      while (i < rawLines.length && !rawLines[i].trim().startsWith(':::')) {
-        contentLines.push(rawLines[i]);
-        i++;
-      }
-      if (i < rawLines.length && rawLines[i].trim().startsWith(':::')) {
-        i++;
-      }
+      const { innerLines, nextIdx } = collectFencedBlock(rawLines, i);
+      i = nextIdx;
 
       const letter = STO_APPENDIX_LETTERS[appendixIndex % STO_APPENDIX_LETTERS.length] || 'А';
       appendixIndex++;
@@ -134,7 +165,7 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
         letter,
         appendixType: appType,
         title: appTitle,
-        content: contentLines.join('\n').trim(),
+        content: innerLines.join('\n').trim(),
         id: `appendix_${letter}`,
       });
       continue;
@@ -152,38 +183,42 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
 
     // 5. Formula Block $$ ... $$
     if (line.startsWith('$$')) {
-      let latex = '';
-      if (line.endsWith('$$') && line.length > 2) {
-        latex = line.slice(2, -2).trim();
+      if (line.endsWith('$$') && line.length >= 4) {
+        formulaCounter++;
+        blocks.push({
+          type: 'formula',
+          formulaNumber: formulaCounter,
+          latex: line.slice(2, -2).trim(),
+          isNumbered: true,
+          id: `formula_${formulaCounter}`,
+        });
         i++;
-      } else {
-        const mathLines: string[] = [line.slice(2)];
-        i++;
-        while (i < rawLines.length && !rawLines[i].trim().includes('$$')) {
-          mathLines.push(rawLines[i]);
-          i++;
-        }
-        if (i < rawLines.length) {
-          const endLine = rawLines[i].trim();
-          mathLines.push(endLine.replace('$$', ''));
-          i++;
-        }
-        latex = mathLines.join('\n').trim();
+        continue;
       }
 
-      formulaCounter++;
-      blocks.push({
-        type: 'formula',
-        formulaNumber: formulaCounter,
-        latex,
-        isNumbered: true,
-        id: `formula_${formulaCounter}`,
-      });
-      continue;
+      const closeRel = rawLines.slice(i + 1).findIndex((l) => l.includes('$$'));
+      if (closeRel !== -1) {
+        const closeIdx = i + 1 + closeRel;
+        const mathLines = [
+          line.slice(2),
+          ...rawLines.slice(i + 1, closeIdx),
+          rawLines[closeIdx].replace('$$', ''),
+        ];
+        i = closeIdx + 1;
+        formulaCounter++;
+        blocks.push({
+          type: 'formula',
+          formulaNumber: formulaCounter,
+          latex: mathLines.join('\n').trim(),
+          isNumbered: true,
+          id: `formula_${formulaCounter}`,
+        });
+        continue;
+      }
     }
 
     // 6. Figure: ![caption](src)
-    const imgMatch = line.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+    const imgMatch = line.match(/^!\[([^\]]*)\]\((.+)\)$/);
     if (imgMatch) {
       figureCounter++;
       const title = (imgMatch[1] || `Иллюстрация ${figureCounter}`).trim().replace(/\.+$/, '');
@@ -204,6 +239,10 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
       const level = Math.min(3, line.match(/^#+/)?.[0].length || 1);
       let text = line.replace(/^#+\s*/, '').trim();
       const cleanText = text.replace(/\.+$/, '');
+      if (!cleanText) {
+        i++;
+        continue;
+      }
       const upper = cleanText.toUpperCase();
       const isStructural = STRUCTURAL_HEADINGS.has(upper) || upper.startsWith('ПРИЛОЖЕНИЕ');
 
@@ -355,15 +394,23 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
     citationMap.set(src.id, idx + 1);
   });
 
+  const finalBlocks: ParsedBlock[] = [];
+  let bibEmitted = false;
   for (const block of blocks) {
     if (block.type === 'bibliography') {
-      block.sources = orderedSources;
+      if (!bibEmitted) {
+        block.sources = orderedSources;
+        finalBlocks.push(block);
+        bibEmitted = true;
+      }
+    } else {
+      finalBlocks.push(block);
     }
   }
 
   let wordsCount = 0;
   let charsCount = 0;
-  for (const block of blocks) {
+  for (const block of finalBlocks) {
     if (block.type === 'paragraph' || block.type === 'heading') {
       wordsCount += block.text.split(/\s+/).filter(Boolean).length;
       charsCount += block.text.length;
@@ -371,7 +418,7 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
   }
 
   return {
-    blocks,
+    blocks: finalBlocks,
     headings,
     figuresCount: figureCounter,
     tablesCount: tableCounter,

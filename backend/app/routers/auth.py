@@ -25,6 +25,7 @@ from app.security import (
     create_access_token,
     create_refresh_token,
     get_current_user,
+    get_optional_user,
     hash_password,
     hash_refresh_token,
     verify_password,
@@ -156,22 +157,20 @@ async def refresh_tokens(payload: RefreshRequest, db: AsyncSession = Depends(get
 @router.post("/logout", response_model=MessageResponse, summary="Выход из аккаунта с отзывом сессии")
 async def logout(
     payload: LogoutRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User | None = Depends(get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     now = datetime.now(timezone.utc)
     if payload.refresh_token:
         token_hash = hash_refresh_token(payload.refresh_token)
-        res = await db.execute(
-            select(RefreshSession).where(
-                RefreshSession.token_hash == token_hash,
-                RefreshSession.user_id == current_user.id,
-            )
-        )
+        stmt = select(RefreshSession).where(RefreshSession.token_hash == token_hash)
+        if current_user is not None:
+            stmt = stmt.where(RefreshSession.user_id == current_user.id)
+        res = await db.execute(stmt)
         row = res.scalar_one_or_none()
         if row and row.revoked_at is None:
             row.revoked_at = now
-    else:
+    elif current_user is not None:
         res = await db.execute(
             select(RefreshSession).where(
                 RefreshSession.user_id == current_user.id,
@@ -180,6 +179,11 @@ async def logout(
         )
         for row in res.scalars().all():
             row.revoked_at = now
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Не указан токен для завершения сессии.",
+        )
 
     await db.commit()
     return MessageResponse(message="Выход выполнен, сессия успешно завершена.")

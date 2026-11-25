@@ -1,4 +1,5 @@
 import { LintMessage } from '../types/document';
+import { parseCsvRow } from './csvTableParser';
 import { ParseResult, STRUCTURAL_HEADINGS } from './parser';
 
 const FORBIDDEN_RU_LETTERS = new Set(['Ё', 'З', 'Й', 'О', 'Ч', 'Ь', 'Ъ', 'Ы']);
@@ -6,6 +7,10 @@ const LIST_ITEM_RE = /^(\s*)([-*•—]|(?:\d+|[а-яёa-z])[\.\)])\s+(.*)$/i;
 
 function indentLen(raw: string): number {
   return raw.replace(/\t/g, '  ').length;
+}
+
+function startsWithAcronym(text: string): boolean {
+  return /^[А-ЯЁA-Z]{2,}/.test(text);
 }
 
 export function lintDocument(markdown: string, parseResult: ParseResult): LintMessage[] {
@@ -21,9 +26,10 @@ export function lintDocument(markdown: string, parseResult: ParseResult): LintMe
     const line = rawLine.trim();
 
     if (line.startsWith(':::')) {
+      const hasClose = lines.slice(idx + 1).some((l) => l.trim().startsWith(':::'));
       if (line.startsWith(':::table')) {
-        inFence = true;
-        inTable = true;
+        inFence = hasClose;
+        inTable = hasClose;
         if (/title=["'][^"']+\.["']/.test(line)) {
           errors.push({
             id: `err_tab_raw_dot_${idx}`,
@@ -36,14 +42,14 @@ export function lintDocument(markdown: string, parseResult: ParseResult): LintMe
           });
         }
       } else if (!line.startsWith(':::toc')) {
-        inFence = !inFence;
+        inFence = inFence ? false : hasClose;
         if (!inFence) inTable = false;
       }
       continue;
     }
 
     if (inTable && line) {
-      const cells = line.split(',').map((c) => c.trim());
+      const cells = parseCsvRow(rawLine);
       if (cells.some((c) => c === '')) {
         errors.push({
           id: `err_tab_empty_${idx}`,
@@ -163,6 +169,7 @@ export function lintDocument(markdown: string, parseResult: ParseResult): LintMe
       const firstChar = itemText.charAt(0);
       if (
         isParenOrDash &&
+        !startsWithAcronym(itemText) &&
         firstChar &&
         firstChar === firstChar.toUpperCase() &&
         /[А-ЯЁA-Z]/.test(firstChar)
@@ -223,7 +230,7 @@ export function lintDocument(markdown: string, parseResult: ParseResult): LintMe
     }
 
     // 3. Figures (STO 6.1.8)
-    const figM = line.match(/^!\[(.*?)\]\((.*?)\)$/);
+    const figM = line.match(/^!\[(.*?)\]\((.+)\)$/);
     if (figM) {
       const figTitle = figM[1].trim();
       if (!figTitle) {

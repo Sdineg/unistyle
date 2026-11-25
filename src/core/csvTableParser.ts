@@ -1,4 +1,3 @@
-import Papa from 'papaparse';
 import { TableBlock, TableColumnConfig } from '../types/document';
 
 export interface ParsedTableConfig {
@@ -6,6 +5,70 @@ export interface ParsedTableConfig {
   fontSizePt: number;
   columnsConfig: TableColumnConfig[];
   csvContent: string;
+}
+
+/**
+ * Parses a single RFC-4180 CSV line while tolerating spaces after commas (e.g. `"A, B", "1,25", ""`).
+ */
+export function parseCsvRow(rawLine: string): string[] {
+  const cells: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  let atFieldStart = true;
+
+  for (let i = 0; i < rawLine.length; i++) {
+    const ch = rawLine[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (rawLine[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+
+    if (atFieldStart && (ch === ' ' || ch === '\t')) {
+      continue;
+    }
+
+    if (ch === '"' && atFieldStart) {
+      inQuotes = true;
+      atFieldStart = false;
+      continue;
+    }
+
+    if (ch === ',') {
+      cells.push(cur.trim());
+      cur = '';
+      atFieldStart = true;
+      continue;
+    }
+
+    atFieldStart = false;
+    cur += ch;
+  }
+
+  cells.push(cur.trim());
+  return cells;
+}
+
+/**
+ * Formats CSV cells safely, quoting values that contain commas or quotes.
+ */
+export function formatCsvRow(cells: string[]): string {
+  return cells
+    .map((c) => {
+      if (c.includes(',') || c.includes('"')) {
+        return `"${c.replace(/"/g, '""')}"`;
+      }
+      return c;
+    })
+    .join(', ');
 }
 
 /**
@@ -98,29 +161,35 @@ export function parseCsvTable(
 
   const csvLines = lines.slice(contentStartIndex, contentEndIndex);
   let csvText = csvLines.join('\n').trim();
+  const attrs = parseTableAttributes(attrStr);
 
-  // Also check if second line or first line is a title like "# Таблица ..."
+  // Only treat explicit comment/markdown heading line as title if title attribute is omitted
   let explicitTitle = '';
-  if (csvLines.length > 0 && (csvLines[0].startsWith('#') || csvLines[0].startsWith('//') || csvLines[0].startsWith('Таблица'))) {
-    explicitTitle = csvLines[0].replace(/^#+\s*|^\/\/\s*|^(Таблица\s*\d*[\s–—-]*)?/i, '').trim();
+  if (
+    !attrs.title &&
+    csvLines.length > 0 &&
+    !csvLines[0].includes(',') &&
+    (csvLines[0].trim().startsWith('#') || csvLines[0].trim().startsWith('//'))
+  ) {
+    explicitTitle = csvLines[0].trim().replace(/^#+\s*|^\/\/\s*/, '').trim();
     csvText = csvLines.slice(1).join('\n').trim();
   }
 
-  const attrs = parseTableAttributes(attrStr);
-  const finalTitle = explicitTitle || attrs.title || `Таблица данных ${tableNumber}`;
+  const finalTitle = attrs.title || explicitTitle || `Таблица данных ${tableNumber}`;
 
-  // Parse CSV rows
-  const parsed = Papa.parse<string[]>(csvText, {
-    skipEmptyLines: 'greedy',
-  });
+  // Parse CSV rows cleanly without breaking on whitespace before quotes
+  const rawRows: string[][] = csvText
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map(parseCsvRow);
 
-  const rawRows: string[][] = (parsed.data as string[][]) || [];
   let headers: string[] = [];
   let rows: string[][] = [];
 
   if (rawRows.length > 0) {
-    headers = rawRows[0].map(c => (c ?? '').toString().trim());
-    rows = rawRows.slice(1).map(row => row.map(c => (c ?? '').toString().trim()));
+    headers = rawRows[0];
+    rows = rawRows.slice(1);
   }
 
   // Build column configs matching actual number of columns

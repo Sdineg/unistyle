@@ -29,8 +29,24 @@ STRUCTURAL_HEADINGS = {
 
 _LIST_BULLET_RE = re.compile(r"^(\s*)[-*•—]\s+(.*)$")
 _LIST_NUM_RE = re.compile(r"^(\s*)(\d+|[а-яёa-z])([\.\)])\s+(.*)$", re.IGNORECASE)
-_IMG_RE = re.compile(r"^!\[([^\]]*)\]\(([^)]+)\)$")
+_IMG_RE = re.compile(r"^!\[([^\]]*)\]\((.+)\)$")
 _CITE_RE = re.compile(r"\[@([a-zA-Z0-9_-]+)\]")
+
+
+def _collect_fenced_lines(raw_lines: list[str], start_idx: int) -> tuple[list[str], int, bool]:
+    """Collect lines of a :::...::: block safely without swallowing headings when unclosed."""
+    has_closing = any(raw_lines[j].strip().startswith(":::") for j in range(start_idx + 1, len(raw_lines)))
+    collected: list[str] = []
+    i = start_idx + 1
+    while i < len(raw_lines):
+        stripped = raw_lines[i].strip()
+        if stripped.startswith(":::"):
+            return collected, i + 1, True
+        if not has_closing and stripped.startswith("#"):
+            return collected, i, False
+        collected.append(raw_lines[i])
+        i += 1
+    return collected, i, False
 
 
 @dataclass
@@ -369,27 +385,19 @@ def parse_markdown_to_sto(markdown: str) -> ParsedDocument:
 
         # 1. Table block :::table ... :::
         if line.startswith(":::table"):
-            tbl_lines = [raw_line]
-            i += 1
-            while i < len(raw_lines) and not raw_lines[i].strip().startswith(":::"):
-                tbl_lines.append(raw_lines[i])
-                i += 1
-            if i < len(raw_lines) and raw_lines[i].strip().startswith(":::"):
-                tbl_lines.append(raw_lines[i])
-                i += 1
+            inner_lines, next_i, has_close = _collect_fenced_lines(raw_lines, i)
+            tbl_lines = [raw_line, *inner_lines]
+            if has_close:
+                tbl_lines.append(":::")
+            i = next_i
             table_counter += 1
             doc.blocks.append(_parse_table_block(tbl_lines, table_counter))
             continue
 
         # 2. Bibliography block :::bib ... :::
         if line.startswith(":::bib") or line.startswith(":::bibliography"):
-            bib_lines: list[str] = []
-            i += 1
-            while i < len(raw_lines) and not raw_lines[i].strip().startswith(":::"):
-                bib_lines.append(raw_lines[i])
-                i += 1
-            if i < len(raw_lines) and raw_lines[i].strip().startswith(":::"):
-                i += 1
+            bib_lines, next_i, _ = _collect_fenced_lines(raw_lines, i)
+            i = next_i
             entries = _parse_bib_block("\n".join(bib_lines))
             all_bib.extend(entries)
             doc.blocks.append({"type": "bibliography", "sources": entries})
@@ -401,13 +409,8 @@ def parse_markdown_to_sto(markdown: str) -> ParsedDocument:
             title_m = re.search(r'title=["\']([^"\']+)["\']', line, re.IGNORECASE)
             app_type = type_m.group(1).strip() if type_m else "обязательное"
             app_title = title_m.group(1).strip() if title_m else ""
-            content_lines: list[str] = []
-            i += 1
-            while i < len(raw_lines) and not raw_lines[i].strip().startswith(":::"):
-                content_lines.append(raw_lines[i])
-                i += 1
-            if i < len(raw_lines) and raw_lines[i].strip().startswith(":::"):
-                i += 1
+            content_lines, next_i, _ = _collect_fenced_lines(raw_lines, i)
+            i = next_i
             letter = STO_APPENDIX_LETTERS[appendix_idx % len(STO_APPENDIX_LETTERS)]
             appendix_idx += 1
             doc.blocks.append(
@@ -429,28 +432,31 @@ def parse_markdown_to_sto(markdown: str) -> ParsedDocument:
 
         # 5. Formula block $$ ... $$
         if line.startswith("$$"):
-            if line.endswith("$$") and len(line) > 2:
+            if line.endswith("$$") and len(line) >= 4:
                 latex = line[2:-2].strip()
                 i += 1
-            else:
-                math_lines = [line[2:]]
-                i += 1
-                while i < len(raw_lines) and "$$" not in raw_lines[i]:
-                    math_lines.append(raw_lines[i])
-                    i += 1
-                if i < len(raw_lines):
-                    math_lines.append(raw_lines[i].replace("$$", ""))
-                    i += 1
-                latex = "\n".join(math_lines).strip()
-            formula_counter += 1
-            doc.blocks.append(
-                {
-                    "type": "formula",
-                    "formula_number": formula_counter,
-                    "latex": latex,
-                }
-            )
-            continue
+                formula_counter += 1
+                doc.blocks.append(
+                    {
+                        "type": "formula",
+                        "formula_number": formula_counter,
+                        "latex": latex,
+                    }
+                )
+                continue
+            close_idx = next((j for j in range(i + 1, len(raw_lines)) if "$$" in raw_lines[j]), None)
+            if close_idx is not None:
+                math_lines = [line[2:], *raw_lines[i + 1 : close_idx], raw_lines[close_idx].replace("$$", "")]
+                i = close_idx + 1
+                formula_counter += 1
+                doc.blocks.append(
+                    {
+                        "type": "formula",
+                        "formula_number": formula_counter,
+                        "latex": "\n".join(math_lines).strip(),
+                    }
+                )
+                continue
 
         # 6. Figure ![caption](src)
         img_m = _IMG_RE.match(line)
@@ -473,6 +479,9 @@ def parse_markdown_to_sto(markdown: str) -> ParsedDocument:
         if line.startswith("#"):
             level = min(3, len(line) - len(line.lstrip("#")))
             clean_text = line.lstrip("#").strip().rstrip(".")
+            if not clean_text:
+                i += 1
+                continue
             upper = clean_text.upper()
             is_structural = upper in STRUCTURAL_HEADINGS or upper.startswith("ПРИЛОЖЕНИЕ")
 
@@ -588,9 +597,17 @@ def parse_markdown_to_sto(markdown: str) -> ParsedDocument:
         doc.citation_map[src.cite_key] = idx
         doc.citation_map[src.id] = idx
 
+    dedup_blocks: list[dict[str, Any]] = []
+    bib_emitted = False
     for b in doc.blocks:
         if b["type"] == "bibliography":
-            b["sources"] = ordered_bib
+            if not bib_emitted:
+                b["sources"] = ordered_bib
+                dedup_blocks.append(b)
+                bib_emitted = True
+        else:
+            dedup_blocks.append(b)
+    doc.blocks = dedup_blocks
 
     words = 0
     chars = 0

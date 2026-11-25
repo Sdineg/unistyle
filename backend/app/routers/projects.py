@@ -22,6 +22,7 @@ from app.schemas import (
     ProjectUpdate,
 )
 from app.security import get_current_user
+from app.services.html_sanitizer import sanitize_html
 from app.services.storage import build_asset_rel_path, delete_file_safe, save_bytes
 
 router = APIRouter(prefix="/projects", tags=["Projects"])
@@ -49,6 +50,17 @@ async def get_owned_project(
             detail="Проект не найден или недоступен для текущего пользователя.",
         )
     return project
+
+
+def _sanitize_title_cfg(raw_cfg: dict | None) -> dict:
+    cfg = dict(raw_cfg or {})
+    cfg.pop("uploadedDocxData", None)
+    preview = cfg.get("uploadedHtmlPreview")
+    if isinstance(preview, str):
+        cfg["uploadedHtmlPreview"] = sanitize_html(preview)
+    elif preview is not None:
+        cfg["uploadedHtmlPreview"] = None
+    return cfg
 
 
 def _to_project_detail(project: Project) -> ProjectDetailOut:
@@ -127,14 +139,18 @@ async def create_project(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    title_cfg = payload.title_page_config or build_title_config_for_user(
-        full_name=current_user.full_name,
-        student_group=current_user.student_group,
-        institute=current_user.institute,
-        faculty=current_user.faculty,
-        department=current_user.department,
-        topic=payload.title.strip(),
-        work_type=payload.work_type.strip(),
+    title_cfg = (
+        _sanitize_title_cfg(payload.title_page_config)
+        if payload.title_page_config
+        else build_title_config_for_user(
+            full_name=current_user.full_name,
+            student_group=current_user.student_group,
+            institute=current_user.institute,
+            faculty=current_user.faculty,
+            department=current_user.department,
+            topic=payload.title.strip(),
+            work_type=payload.work_type.strip(),
+        )
     )
     project = Project(
         owner_id=current_user.id,
@@ -198,8 +214,7 @@ async def import_guest_draft(
         created_assets.append(asset)
         markdown = markdown.replace(m.group(0), f"![{caption}](asset://{asset_id})", 1)
 
-    clean_cfg = dict(payload.title_page_config or {})
-    clean_cfg.pop("uploadedDocxData", None)
+    clean_cfg = _sanitize_title_cfg(payload.title_page_config)
     clean_cfg["useUploadedDocx"] = False
 
     project = Project(
@@ -246,9 +261,7 @@ async def update_project(
     if payload.markdown_content is not None:
         project.markdown_content = payload.markdown_content
     if payload.title_page_config is not None:
-        cfg = dict(payload.title_page_config)
-        cfg.pop("uploadedDocxData", None)
-        project.title_page_config = cfg
+        project.title_page_config = _sanitize_title_cfg(payload.title_page_config)
     if payload.use_uploaded_title is not None:
         project.use_uploaded_title = payload.use_uploaded_title
 
@@ -264,9 +277,10 @@ async def delete_project(
     db: AsyncSession = Depends(get_db),
 ):
     project = await get_owned_project(project_id, current_user, db, with_assets=True)
-    for asset in project.assets:
-        delete_file_safe(asset.storage_path)
+    asset_paths = [asset.storage_path for asset in project.assets]
 
     await db.delete(project)
     await db.commit()
+    for path in asset_paths:
+        delete_file_safe(path)
     return MessageResponse(message="Проект и связанные файлы успешно удалены.")

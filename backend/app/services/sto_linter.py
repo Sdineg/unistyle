@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+import csv
 import re
 from typing import Any
 
 from app.services.sto_parser import STRUCTURAL_HEADINGS, parse_markdown_to_sto
 
 FORBIDDEN_RU_LETTERS = {"Ё", "З", "Й", "О", "Ч", "Ь", "Ъ", "Ы"}
+_FORBIDDEN_LETTER_MAP = {
+    "ё": "ж",
+    "з": "и",
+    "й": "к",
+    "о": "п",
+    "ч": "ш",
+    "ь": "э",
+    "ы": "э",
+    "ъ": "э",
+}
 _LIST_ITEM_RE = re.compile(r"^(\s*)([-*•—]|(?:\d+|[а-яёa-z])[\.\)])\s+(.*)$", re.IGNORECASE)
 _ALPHA_MARKER_RE = re.compile(r"^([а-яё])\)$", re.IGNORECASE)
 
@@ -18,6 +29,26 @@ def _is_list_line(line: str) -> bool:
 
 def _indent_len(raw: str) -> int:
     return len(raw.replace("\t", "  "))
+
+
+def _starts_with_acronym(text: str) -> bool:
+    return bool(re.match(r"^[А-ЯЁA-Z]{2,}", text))
+
+
+def _parse_csv_cells(raw_line: str) -> list[str]:
+    row = next(csv.reader([raw_line], skipinitialspace=True), [])
+    return [c.strip() for c in row]
+
+
+def _format_csv_cells(cells: list[str]) -> str:
+    formatted: list[str] = []
+    for c in cells:
+        if "," in c or '"' in c:
+            escaped = c.replace('"', '""')
+            formatted.append(f'"{escaped}"')
+        else:
+            formatted.append(c)
+    return ", ".join(formatted)
 
 
 def lint_markdown(markdown: str) -> list[dict[str, Any]]:
@@ -34,7 +65,10 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
         stripped = raw_line.strip()
         if stripped.startswith(":::"):
             if not stripped.startswith(":::toc"):
-                in_fence = not in_fence
+                if in_fence:
+                    in_fence = False
+                elif any(lines[j].strip().startswith(":::") for j in range(idx + 1, len(lines))):
+                    in_fence = True
             continue
         if in_fence:
             continue
@@ -138,9 +172,9 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
                     }
                 )
 
-            # Lowercase check for '-', 'а)', '1)' markers
+            # Lowercase check for '-', 'а)', '1)' markers (preserving acronyms like DOCX, СТО)
             is_paren_or_dash = marker in ("-", "*", "•", "—") or marker.endswith(")")
-            if is_paren_or_dash and item_text:
+            if is_paren_or_dash and item_text and not _starts_with_acronym(item_text):
                 first_ch = item_text[0]
                 if first_ch.isupper() and first_ch.isalpha():
                     errors.append(
@@ -205,7 +239,7 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
 
     # 3. Figures (STO 6.1.8)
     for idx, raw_line in enumerate(lines):
-        m = re.match(r"^!\[(.*?)\]\((.*?)\)$", raw_line.strip())
+        m = re.match(r"^!\[(.*?)\]\((.+)\)$", raw_line.strip())
         if m:
             title = m.group(1).strip()
             if not title:
@@ -267,7 +301,8 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
     for idx, raw_line in enumerate(lines):
         s = raw_line.strip()
         if s.startswith(":::table"):
-            in_table = True
+            if any(lines[j].strip().startswith(":::") for j in range(idx + 1, len(lines))):
+                in_table = True
             if re.search(r'title=["\'][^"\']+\.["\']', s):
                 errors.append(
                     {
@@ -285,7 +320,7 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
             in_table = False
             continue
         if in_table and s:
-            cells = [c.strip() for c in s.split(",")]
+            cells = _parse_csv_cells(raw_line)
             if any(c == "" for c in cells):
                 errors.append(
                     {
@@ -314,8 +349,9 @@ def autofix_markdown(markdown: str) -> tuple[str, int]:
         stripped = raw_line.strip()
 
         if stripped.startswith(":::table"):
-            in_fence = True
-            in_table = True
+            has_close = any(lines[j].strip().startswith(":::") for j in range(idx + 1, len(lines)))
+            in_fence = has_close
+            in_table = has_close
             if 'title="' in raw_line or "title='" in raw_line:
                 def _strip_dot(m: re.Match[str]) -> str:
                     nonlocal changes
@@ -336,10 +372,10 @@ def autofix_markdown(markdown: str) -> tuple[str, int]:
             continue
 
         if in_table and stripped:
-            parts = [p.strip() for p in raw_line.split(",")]
+            parts = _parse_csv_cells(raw_line)
             if any(p == "" for p in parts):
                 fixed_parts = [p if p != "" else "-" for p in parts]
-                raw_line = ", ".join(fixed_parts)
+                raw_line = _format_csv_cells(fixed_parts)
                 changes += 1
             out.append(raw_line)
             continue
@@ -364,7 +400,7 @@ def autofix_markdown(markdown: str) -> tuple[str, int]:
                 continue
 
         # Figures
-        fig_m = re.match(r"^!\[(.*)\]\((.*)\)$", stripped)
+        fig_m = re.match(r"^!\[(.*)\]\((.+)\)$", stripped)
         if fig_m:
             title, src = fig_m.group(1).strip(), fig_m.group(2).strip()
             if title.endswith("."):
@@ -391,13 +427,20 @@ def autofix_markdown(markdown: str) -> tuple[str, int]:
                     out[prev_idx] = re.sub(r"[.\s]+$", "", out[prev_idx]) + ":"
                     changes += 1
 
+            # Replace forbidden alpha list markers (STO 4.1.10)
+            am = _ALPHA_MARKER_RE.match(marker)
+            if am and am.group(1).lower() in _FORBIDDEN_LETTER_MAP:
+                repl = _FORBIDDEN_LETTER_MAP[am.group(1).lower()]
+                marker = f"{repl.upper() if am.group(1).isupper() else repl})"
+                changes += 1
+
             # Normalize '*' or '•' bullet to '-' per STO 4.1.10
             if marker in ("*", "•", "—"):
                 marker = "-"
                 changes += 1
 
-            # Lowercase first character for '-' or ')' markers
-            if marker == "-" or marker.endswith(")"):
+            # Lowercase first character for '-' or ')' markers (keep uppercase acronyms intact)
+            if (marker == "-" or marker.endswith(")")) and not _starts_with_acronym(item_text):
                 if item_text and item_text[0].isupper() and item_text[0].isalpha():
                     item_text = item_text[0].lower() + item_text[1:]
                     changes += 1

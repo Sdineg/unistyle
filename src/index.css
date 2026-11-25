@@ -54,6 +54,7 @@
 
   .shadow-page {
     box-shadow: none !important;
+    transform: none !important;
     margin-bottom: 0 !important;
     page-break-after: always !important;
     break-after: page !important;

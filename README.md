@@ -126,7 +126,7 @@ docker compose logs -f backend   # смотреть журнал работы AP
 | :--- | :--- |
 | `docker: command not found` | Docker Desktop не установлен или не запущен. Установите/откройте его и дождитесь Engine running. |
 | `failed to connect to the docker API` | Docker Desktop ещё загружается. Подождите минуту и повторите команду. |
-| `Ports are not available` | Порты 3000, 8000 или 5432 заняты другой программой. Закройте её и запустите снова. |
+| `Ports are not available` | Порты 3000 или 8000 заняты другой программой. Закройте её и запустите снова. |
 | `backend is unhealthy` | Посмотрите причину в журнале: `docker compose logs backend`. |
 | Сборка зависла на скачивании | Проверьте интернет и повторите `docker compose up -d --build`. |
 

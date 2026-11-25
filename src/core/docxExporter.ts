@@ -15,25 +15,108 @@ import {
   ImageRun,
 } from 'docx';
 import { saveAs } from 'file-saver';
-import { ParseResult } from './parser';
+import { computeHeadingPageMap, ParseResult } from './parser';
 import { TitlePageConfig, DocumentSettings } from '../types/document';
 import { formatStoBibRecord } from './bibEngine';
 
-function base64ToUint8Array(base64String: string): Uint8Array | null {
+interface PreparedDocxImage {
+  data: Uint8Array;
+  type: 'png' | 'jpg';
+  width: number;
+  height: number;
+}
+
+function formatLatexFallback(latex: string): string {
+  const map: Record<string, string> = {
+    '\\cdot': '·',
+    '\\times': '×',
+    '\\le': '≤',
+    '\\ge': '≥',
+    '\\neq': '≠',
+    '\\approx': '≈',
+    '\\sum': '∑',
+    '\\int': '∫',
+    '\\alpha': 'α',
+    '\\beta': 'β',
+    '\\gamma': 'γ',
+    '\\sigma': 'σ',
+    '\\mu': 'μ',
+    '\\pi': 'π',
+    '\\omega': 'ω',
+    '\\lambda': 'λ',
+    '\\Delta': 'Δ',
+    '\\rho': 'ρ',
+    '\\pm': '±',
+    '\\infty': '∞',
+    '\\left': '',
+    '\\right': '',
+  };
+  let out = latex;
+  for (const [k, v] of Object.entries(map)) {
+    out = out.split(k).join(v);
+  }
+  return out.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)').replace(/\\sqrt\{([^{}]+)\}/g, '√($1)');
+}
+
+async function prepareImageForDocx(dataUrl: string): Promise<PreparedDocxImage | null> {
+  const match = dataUrl.trim().match(/^data:image\/([^;]+);base64,(.+)$/i);
+  if (!match) return null;
+  const subtype = match[1].toLowerCase();
+  if (subtype.includes('svg')) return null;
+
+  let rawBytes: Uint8Array;
   try {
-    if (base64String.includes('image/svg+xml')) {
-      return null;
-    }
-    const base64Data = base64String.replace(/^data:image\/\w+;base64,/, '');
-    const binaryString = atob(base64Data);
-    const bytes = new Uint8Array(binaryString.length);
+    const binaryString = atob(match[2]);
+    rawBytes = new Uint8Array(binaryString.length);
     for (let i = 0; i < binaryString.length; i++) {
-      bytes[i] = binaryString.charCodeAt(i);
+      rawBytes[i] = binaryString.charCodeAt(i);
     }
-    return bytes;
-  } catch (e) {
-    console.error('Failed to parse base64 image', e);
+  } catch {
     return null;
+  }
+
+  const baseType: 'png' | 'jpg' | 'webp' =
+    subtype === 'webp' ? 'webp' : subtype === 'jpeg' || subtype === 'jpg' ? 'jpg' : 'png';
+
+  if (typeof Image === 'undefined' || typeof document === 'undefined' || typeof URL.createObjectURL === 'undefined') {
+    if (baseType === 'webp') return null;
+    return { data: rawBytes, type: baseType, width: 450, height: 260 };
+  }
+
+  const mime = baseType === 'jpg' ? 'image/jpeg' : baseType === 'webp' ? 'image/webp' : 'image/png';
+  const objUrl = URL.createObjectURL(new Blob([rawBytes as unknown as BlobPart], { type: mime }));
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Image decode failed'));
+      el.src = objUrl;
+    });
+
+    const natW = Math.max(1, img.naturalWidth || 450);
+    const natH = Math.max(1, img.naturalHeight || 260);
+    const scale = Math.min(1, 480 / natW, 300 / natH);
+    const width = Math.max(24, Math.round(natW * scale));
+    const height = Math.max(24, Math.round(natH * scale));
+
+    if (baseType === 'webp') {
+      const canvas = document.createElement('canvas');
+      canvas.width = natW;
+      canvas.height = natH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(img, 0, 0);
+      const pngBlob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'));
+      if (!pngBlob) return null;
+      const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
+      return { data: pngBytes, type: 'png', width, height };
+    }
+
+    return { data: rawBytes, type: baseType, width, height };
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(objUrl);
   }
 }
 
@@ -75,13 +158,15 @@ export async function generateDocxDocument(
       new Paragraph({
         alignment: AlignmentType.CENTER,
         spacing: { after: 140, line: 276 },
-        children: [
-          new TextRun({
-            text: titleConfig.university,
-            font: settings.fontFamily,
-            size: 22,
-          }),
-        ],
+        children: titleConfig.university.split('\n').map(
+          (uLine, uIdx) =>
+            new TextRun({
+              text: uLine,
+              font: settings.fontFamily,
+              size: 22,
+              break: uIdx > 0 ? 1 : undefined,
+            })
+        ),
       }),
       ...(titleConfig.institute
         ? [
@@ -244,47 +329,76 @@ export async function generateDocxDocument(
     });
   }
 
+  // Pre-resolve and measure raster figures cleanly before building paragraphs
+  const preparedFigures = new Map<string, PreparedDocxImage>();
+  await Promise.all(
+    parseResult.blocks.map(async (blk) => {
+      if (blk.type === 'figure') {
+        const prepared = await prepareImageForDocx(blk.src);
+        if (prepared) preparedFigures.set(blk.id, prepared);
+      }
+    })
+  );
+
+  const headingPageMap = computeHeadingPageMap(parseResult.blocks, titleConfig.enabled);
+
   // 2. Main Content Section
   const mainChildren: (Paragraph | Table)[] = [];
   let isFirstContentBlock = true;
 
   const formatTextRuns = (text: string): TextRun[] => {
-    let processed = text;
-    for (const [key, num] of parseResult.citationMap.entries()) {
-      processed = processed.replace(new RegExp(`\\[@${key}\\]`, 'g'), `[${num}]`);
-    }
+    const processed = text.replace(/\[@([^\]]+)\]/g, (full, key: string) => {
+      const num = parseResult.citationMap.get(key);
+      return num !== undefined ? `[${num}]` : full;
+    });
 
     const runs: TextRun[] = [];
-    const parts = processed.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g);
+    const mathParts = processed.split(/((?<!\\)\$(?!\s)(?:[^$\n])+?(?<!\s)\$(?!\d))/g);
 
-    for (const part of parts) {
-      if (!part) continue;
-      if (part.startsWith('**') && part.endsWith('**')) {
+    for (const mPart of mathParts) {
+      if (!mPart) continue;
+      if (mPart.startsWith('$') && mPart.endsWith('$') && mPart.length > 2) {
         runs.push(
           new TextRun({
-            text: part.slice(2, -2),
-            font: settings.fontFamily,
-            size: baseFontSizeHalfPoints,
-            bold: true,
-          })
-        );
-      } else if (part.startsWith('*') && part.endsWith('*')) {
-        runs.push(
-          new TextRun({
-            text: part.slice(1, -1),
-            font: settings.fontFamily,
+            text: formatLatexFallback(mPart.slice(1, -1).trim()),
+            font: 'Cambria Math',
             size: baseFontSizeHalfPoints,
             italics: true,
           })
         );
-      } else {
-        runs.push(
-          new TextRun({
-            text: part,
-            font: settings.fontFamily,
-            size: baseFontSizeHalfPoints,
-          })
-        );
+        continue;
+      }
+
+      const parts = mPart.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g);
+      for (const part of parts) {
+        if (!part) continue;
+        if (part.startsWith('**') && part.endsWith('**')) {
+          runs.push(
+            new TextRun({
+              text: part.slice(2, -2),
+              font: settings.fontFamily,
+              size: baseFontSizeHalfPoints,
+              bold: true,
+            })
+          );
+        } else if (part.startsWith('*') && part.endsWith('*')) {
+          runs.push(
+            new TextRun({
+              text: part.slice(1, -1),
+              font: settings.fontFamily,
+              size: baseFontSizeHalfPoints,
+              italics: true,
+            })
+          );
+        } else {
+          runs.push(
+            new TextRun({
+              text: part,
+              font: settings.fontFamily,
+              size: baseFontSizeHalfPoints,
+            })
+          );
+        }
       }
     }
     return runs;
@@ -351,6 +465,7 @@ export async function generateDocxDocument(
             ? `${h.number} ${h.text}`
             : h.text;
           const indentLeft = h.level === 1 ? 0 : h.level === 2 ? 320 : 640;
+          const pageNo = headingPageMap.get(h.id);
 
           mainChildren.push(
             new Paragraph({
@@ -359,7 +474,7 @@ export async function generateDocxDocument(
               indent: { left: indentLeft },
               children: [
                 new TextRun({
-                  text: title,
+                  text: pageNo ? `${title}  ..........  ${pageNo}` : title,
                   font: settings.fontFamily,
                   size: baseFontSizeHalfPoints,
                 }),
@@ -497,18 +612,17 @@ export async function generateDocxDocument(
 
       case 'figure': {
         isFirstContentBlock = false;
-        const imageBytes = base64ToUint8Array(block.src);
-        if (imageBytes) {
-          const imageType = block.src.includes('image/jpeg') || block.src.includes('image/jpg') ? 'jpg' : 'png';
+        const prepared = preparedFigures.get(block.id);
+        if (prepared) {
           mainChildren.push(
             new Paragraph({
               alignment: AlignmentType.CENTER,
               spacing: { before: 240, after: 120 },
               children: [
                 new ImageRun({
-                  data: imageBytes,
-                  transformation: { width: 450, height: 260 },
-                  type: imageType,
+                  data: prepared.data,
+                  transformation: { width: prepared.width, height: prepared.height },
+                  type: prepared.type,
                 }),
               ],
             })
@@ -539,7 +653,7 @@ export async function generateDocxDocument(
             spacing: { before: 240, after: 240, line: lineSpacing },
             children: [
               new TextRun({
-                text: block.latex,
+                text: formatLatexFallback(block.latex),
                 font: 'Cambria Math',
                 size: baseFontSizeHalfPoints,
                 italics: true,

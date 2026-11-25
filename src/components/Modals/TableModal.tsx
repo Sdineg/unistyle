@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import Papa from 'papaparse';
 import { Modal } from '../UI/Modal';
+import { parseCsvRow } from '../../core/csvTableParser';
 import { Sparkles, Check } from 'lucide-react';
 
 interface TableModalProps {
@@ -20,8 +20,11 @@ export const TableModal: React.FC<TableModalProps> = ({ isOpen, onClose, onInser
   );
   const [colWidths, setColWidths] = useState<string>('35%, 20%, 20%, 25%');
 
-  const parsed = Papa.parse<string[]>(csvRaw.trim(), { skipEmptyLines: 'greedy' });
-  const rows: string[][] = (parsed.data as string[][]) || [];
+  const rows: string[][] = csvRaw
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map(parseCsvRow);
   const headers = rows[0] || [];
   const bodyRows = rows.slice(1);
 

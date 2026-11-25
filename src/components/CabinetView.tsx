@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AdminStats,
   GeneratedFileItem,
@@ -58,6 +58,7 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
   const [files, setFiles] = useState<GeneratedFileItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [formatFilter, setFormatFilter] = useState<string>('');
   const [previewFile, setPreviewFile] = useState<GeneratedFileItem | null>(null);
 
@@ -70,6 +71,7 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
   const [profileName, setProfileName] = useState(user?.full_name || '');
   const [profileGroup, setProfileGroup] = useState(user?.student_group || '');
   const [profileInstitute, setProfileInstitute] = useState(user?.institute || '');
+  const [profileFaculty, setProfileFaculty] = useState(user?.faculty || '');
   const [profileDept, setProfileDept] = useState(user?.department || '');
   const [savingProfile, setSavingProfile] = useState(false);
 
@@ -82,38 +84,57 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
       setProfileName(user.full_name);
       setProfileGroup(user.student_group || '');
       setProfileInstitute(user.institute || '');
+      setProfileFaculty(user.faculty || '');
       setProfileDept(user.department || '');
     }
   }, [user]);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [projList, fileList] = await Promise.all([
-        apiListProjects(search || undefined),
-        apiListGeneratedFiles({
-          file_format: formatFilter || undefined,
-          search: search || undefined,
-        }),
-      ]);
-      setProjects(projList);
-      setFiles(fileList);
-
-      if (user?.role.code === 'admin') {
-        const [st, us] = await Promise.all([apiAdminStats(), apiAdminUsers()]);
-        setAdminStats(st);
-        setAdminUsers(us);
-      }
-    } catch (err: any) {
-      onNotify(err.message || 'Ошибка загрузки личного кабинета', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [search, formatFilter, user?.role.code]);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    let active = true;
+    setLoading(true);
+    Promise.all([
+      apiListProjects(debouncedSearch || undefined),
+      apiListGeneratedFiles({
+        file_format: formatFilter || undefined,
+        search: debouncedSearch || undefined,
+      }),
+    ])
+      .then(([projList, fileList]) => {
+        if (!active) return;
+        setProjects(projList);
+        setFiles(fileList);
+      })
+      .catch((err: any) => {
+        if (active) onNotify(err.message || 'Ошибка загрузки личного кабинета', 'error');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [debouncedSearch, formatFilter, onNotify]);
+
+  useEffect(() => {
+    if (user?.role.code !== 'admin') return;
+    let active = true;
+    Promise.all([apiAdminStats(), apiAdminUsers()])
+      .then(([st, us]) => {
+        if (!active) return;
+        setAdminStats(st);
+        setAdminUsers(us);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [user?.role.code]);
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -174,6 +195,7 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
         full_name: profileName,
         student_group: profileGroup,
         institute: profileInstitute,
+        faculty: profileFaculty,
         department: profileDept,
       });
       onNotify('Данные профиля обновлены', 'success');
@@ -560,14 +582,25 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-ink mb-1">Институт / Факультет</label>
-              <input
-                type="text"
-                value={profileInstitute}
-                onChange={(e) => setProfileInstitute(e.target.value)}
-                className="w-full px-3 py-2 bg-canvas border border-line rounded-xl text-sm text-ink"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-ink mb-1">Институт</label>
+                <input
+                  type="text"
+                  value={profileInstitute}
+                  onChange={(e) => setProfileInstitute(e.target.value)}
+                  className="w-full px-3 py-2 bg-canvas border border-line rounded-xl text-sm text-ink"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-ink mb-1">Факультет</label>
+                <input
+                  type="text"
+                  value={profileFaculty}
+                  onChange={(e) => setProfileFaculty(e.target.value)}
+                  className="w-full px-3 py-2 bg-canvas border border-line rounded-xl text-sm text-ink"
+                />
+              </div>
             </div>
 
             <div>

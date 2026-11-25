@@ -1,5 +1,6 @@
 """FastAPI application entrypoint with OpenAPI / Swagger UI / ReDoc and CORS."""
 
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -10,11 +11,14 @@ from app.routers import admin, assets, auth, bibliography, documents, files, pro
 from app.services.storage import ensure_storage_root
 
 settings = get_settings()
+logger = logging.getLogger("sniudoc")
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     ensure_storage_root()
+    if settings.SECRET_KEY.startswith("change-me") or settings.SECRET_KEY.startswith("ssau-sniudoc-super-secret"):
+        logger.warning("Insecure default SECRET_KEY detected! Set SECRET_KEY in .env before production deployment.")
     yield
 
 

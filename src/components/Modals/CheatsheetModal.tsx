@@ -58,10 +58,34 @@ export const CheatsheetModal: React.FC<CheatsheetModalProps> = ({
     },
   ];
 
-  const handleCopy = (code: string, idx: number) => {
-    navigator.clipboard.writeText(code);
-    setCopiedIdx(idx);
-    setTimeout(() => setCopiedIdx(null), 1500);
+  const handleCopy = async (code: string, idx: number) => {
+    let ok = false;
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(code);
+        ok = true;
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok) {
+      try {
+        const tmp = document.createElement('textarea');
+        tmp.value = code;
+        tmp.style.position = 'fixed';
+        tmp.style.opacity = '0';
+        document.body.appendChild(tmp);
+        tmp.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(tmp);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      setCopiedIdx(idx);
+      setTimeout(() => setCopiedIdx(null), 1500);
+    }
   };
 
   return (

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Modal } from '../UI/Modal';
 import { useAuth } from '../../context/AuthContext';
 import { LogIn, UserPlus, Sparkles, AlertCircle } from 'lucide-react';
@@ -20,6 +20,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
   const [department, setDepartment] = useState('Кафедра программных систем');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    setPassword('');
+    setError(null);
+  }, [isOpen]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

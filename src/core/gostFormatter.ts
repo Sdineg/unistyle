@@ -1,9 +1,24 @@
+import { formatCsvRow, parseCsvRow } from './csvTableParser';
 import { STRUCTURAL_HEADINGS } from './parser';
 
 const LIST_ITEM_RE = /^(\s*)([-*•—]|(?:\d+|[а-яёa-z])[\.\)])\s+(.*)$/i;
+const FORBIDDEN_RU_LETTER_MAP: Record<string, string> = {
+  ё: 'ж',
+  з: 'и',
+  й: 'к',
+  о: 'п',
+  ч: 'ш',
+  ь: 'э',
+  ы: 'э',
+  ъ: 'э',
+};
 
 function indentLen(raw: string): number {
   return raw.replace(/\t/g, '  ').length;
+}
+
+function startsWithAcronym(text: string): boolean {
+  return /^[А-ЯЁA-Z]{2,}/.test(text);
 }
 
 /**
@@ -25,8 +40,9 @@ export function autoFixDocumentMarkdown(markdown: string): {
     const trimmed = line.trim();
 
     if (trimmed.startsWith(':::table')) {
-      inFence = true;
-      inTable = true;
+      const hasClose = lines.slice(i + 1).some((l) => l.trim().startsWith(':::'));
+      inFence = hasClose;
+      inTable = hasClose;
       if (line.includes('title=')) {
         line = line.replace(/title=["']([^"']+)["']/i, (_, title: string) => {
           if (title.endsWith('.')) {
@@ -41,16 +57,17 @@ export function autoFixDocumentMarkdown(markdown: string): {
     }
 
     if (trimmed.startsWith(':::') && !trimmed.startsWith(':::toc')) {
-      inFence = !inFence;
+      const hasClose = lines.slice(i + 1).some((l) => l.trim().startsWith(':::'));
+      inFence = inFence ? false : hasClose;
       if (!inFence) inTable = false;
       resultLines.push(line);
       continue;
     }
 
     if (inTable && trimmed) {
-      const cells = line.split(',').map((c) => c.trim());
+      const cells = parseCsvRow(line);
       if (cells.some((c) => c === '')) {
-        line = cells.map((c) => (c === '' ? '-' : c)).join(', ');
+        line = formatCsvRow(cells.map((c) => (c === '' ? '-' : c)));
         changesCount++;
       }
       resultLines.push(line);
@@ -84,7 +101,7 @@ export function autoFixDocumentMarkdown(markdown: string): {
     }
 
     // 2. Figures
-    const figMatch = trimmed.match(/^!\[(.*)\]\((.*)\)$/);
+    const figMatch = trimmed.match(/^!\[(.*)\]\((.+)\)$/);
     if (figMatch) {
       let figTitle = figMatch[1].trim();
       const figSrc = figMatch[2].trim();
@@ -117,12 +134,19 @@ export function autoFixDocumentMarkdown(markdown: string): {
         }
       }
 
+      const alphaMatch = marker.match(/^([а-яё])\)$/i);
+      if (alphaMatch && FORBIDDEN_RU_LETTER_MAP[alphaMatch[1].toLowerCase()]) {
+        const repl = FORBIDDEN_RU_LETTER_MAP[alphaMatch[1].toLowerCase()];
+        marker = `${alphaMatch[1] === alphaMatch[1].toUpperCase() ? repl.toUpperCase() : repl})`;
+        changesCount++;
+      }
+
       if (['*', '•', '—'].includes(marker)) {
         marker = '-';
         changesCount++;
       }
 
-      if (marker === '-' || marker.endsWith(')')) {
+      if ((marker === '-' || marker.endsWith(')')) && !startsWithAcronym(itemText)) {
         const firstChar = itemText.charAt(0);
         if (firstChar && /[А-ЯЁA-Z]/.test(firstChar)) {
           itemText = firstChar.toLowerCase() + itemText.slice(1);

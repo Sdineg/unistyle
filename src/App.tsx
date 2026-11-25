@@ -89,7 +89,7 @@ export const App: React.FC = () => {
     'table' | 'image' | 'math' | 'bib' | 'title' | 'export' | 'cheatsheet' | 'auth' | null
   >(null);
   const [isLinterOpen, setIsLinterOpen] = useState<boolean>(false);
-  const [activeLine, setActiveLine] = useState<number | undefined>(undefined);
+  const [activeLineTarget, setActiveLineTarget] = useState<{ line: number; seq: number } | null>(null);
   const [isGeneratingDocx, setIsGeneratingDocx] = useState<boolean>(false);
   const [splitRatio, setSplitRatio] = useState<number>(50);
   const [mobileTab, setMobileTab] = useState<'editor' | 'preview'>('editor');
@@ -98,6 +98,7 @@ export const App: React.FC = () => {
   );
 
   const skipNextAutosaveRef = useRef<boolean>(false);
+  const insertAtCursorRef = useRef<((snippet: string) => void) | null>(null);
 
   const notify = useCallback((message: string, type: 'success' | 'info' | 'error' = 'info') => {
     setToast({ message, type });
@@ -321,7 +322,11 @@ export const App: React.FC = () => {
   };
 
   const handleInsertSnippet = (snippet: string) => {
-    setMarkdown((prev) => prev + snippet);
+    if (insertAtCursorRef.current) {
+      insertAtCursorRef.current(snippet);
+    } else {
+      setMarkdown((prev) => prev + snippet);
+    }
   };
 
   const handleInsertBibEntry = (entrySnippet: string) => {
@@ -524,7 +529,10 @@ export const App: React.FC = () => {
                 onOpenBibModal={() => setActiveModal('bib')}
                 onOpenCheatsheet={() => setActiveModal('cheatsheet')}
                 onDropImageFile={isAuthenticated && activeProjectId ? handleDropImageFile : undefined}
-                activeLine={activeLine}
+                activeLine={activeLineTarget}
+                onRegisterInsertAtCursor={(fn) => {
+                  insertAtCursorRef.current = fn;
+                }}
               />
             </div>
 
@@ -645,7 +653,7 @@ export const App: React.FC = () => {
         errors={lintErrors}
         onAutoFix={handleAutoFix}
         onSelectLine={(line) => {
-          setActiveLine(line);
+          setActiveLineTarget((prev) => ({ line, seq: (prev?.seq || 0) + 1 }));
           setMobileTab('editor');
         }}
       />

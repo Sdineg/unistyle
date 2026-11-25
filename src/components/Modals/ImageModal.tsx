@@ -115,6 +115,9 @@ export const ImageModal: React.FC<ImageModalProps> = ({
     };
     onAddStoredImage(newImg);
     onInsert(`\n![${cleanCaption}](${previewUrl})\n`);
+    setSelectedFile(null);
+    setPreviewUrl('');
+    setCaption('');
     onClose();
   };
 

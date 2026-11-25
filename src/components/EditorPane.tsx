@@ -24,7 +24,8 @@ interface EditorPaneProps {
   onOpenBibModal: () => void;
   onOpenCheatsheet: () => void;
   onDropImageFile?: (file: File) => Promise<string | null>;
-  activeLine?: number;
+  activeLine?: { line: number; seq: number } | null;
+  onRegisterInsertAtCursor?: (fn: (snippet: string) => void) => void;
 }
 
 export const EditorPane: React.FC<EditorPaneProps> = ({
@@ -37,9 +38,12 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   onOpenCheatsheet,
   onDropImageFile,
   activeLine,
+  onRegisterInsertAtCursor,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const lineNumbersRef = useRef<HTMLDivElement>(null);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
   const [cursorLine, setCursorLine] = useState<number>(1);
   const [currentLineText, setCurrentLineText] = useState<string>('');
 
@@ -49,10 +53,12 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   const updateCursorPosition = () => {
     if (!textareaRef.current) return;
     const pos = textareaRef.current.selectionStart;
-    const textBefore = value.substring(0, pos);
+    const currentVal = textareaRef.current.value;
+    const currentLines = currentVal.split('\n');
+    const textBefore = currentVal.substring(0, pos);
     const lineIndex = textBefore.split('\n').length;
     setCursorLine(lineIndex);
-    setCurrentLineText(lines[lineIndex - 1] || '');
+    setCurrentLineText(currentLines[lineIndex - 1] || '');
   };
 
   const handleScroll = () => {
@@ -72,7 +78,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
 
     const replacement = prefix + selectedText + suffix;
     const newValue = currentVal.substring(0, start) + replacement + currentVal.substring(end);
-    onChange(newValue);
+    onChangeRef.current(newValue);
 
     setTimeout(() => {
       textarea.focus();
@@ -81,6 +87,10 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       updateCursorPosition();
     }, 10);
   };
+
+  useEffect(() => {
+    onRegisterInsertAtCursor?.((snippet: string) => insertTextAtCursor(snippet));
+  }, [onRegisterInsertAtCursor]);
 
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
@@ -107,16 +117,21 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
 
   useEffect(() => {
     if (activeLine && textareaRef.current) {
-      const linesArr = value.split('\n');
+      const textarea = textareaRef.current;
+      const linesArr = textarea.value.split('\n');
       let charIndex = 0;
-      for (let i = 0; i < Math.min(activeLine - 1, linesArr.length); i++) {
+      for (let i = 0; i < Math.min(activeLine.line - 1, linesArr.length); i++) {
         charIndex += linesArr[i].length + 1;
       }
-      textareaRef.current.focus();
-      textareaRef.current.setSelectionRange(charIndex, charIndex);
+      textarea.focus();
+      textarea.setSelectionRange(charIndex, charIndex);
+      textarea.scrollTop = Math.max(0, (activeLine.line - 4) * 24);
+      if (lineNumbersRef.current) {
+        lineNumbersRef.current.scrollTop = textarea.scrollTop;
+      }
       updateCursorPosition();
     }
-  }, [activeLine]);
+  }, [activeLine?.seq]);
 
   return (
     <div className="flex-1 flex flex-col h-full bg-surface border-r border-line overflow-hidden">

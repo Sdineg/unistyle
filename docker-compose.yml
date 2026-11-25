@@ -7,8 +7,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-unistyle}
       POSTGRES_USER: ${POSTGRES_USER:-unistyle}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-unistyle_secret}
-    ports:
-      - "5432:5432"
+    # Host port omitted to avoid conflicting with a local PostgreSQL on 5432; backend connects via db:5432
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:

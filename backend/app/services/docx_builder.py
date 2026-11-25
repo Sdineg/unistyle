@@ -120,11 +120,11 @@ def _add_styled_run(p, text: str, size_pt: float = 14, bold: bool = False, itali
 def _add_formatted_inline(p, text: str, citation_map: dict[str, int], size_pt: float = 14) -> None:
     """Render [@key] citations, inline $math$, **bold**, and *italic* inside a Word paragraph."""
     replaced = re.sub(
-        r"\[@([a-zA-Z0-9_-]+)\]",
+        r"\[@([^\]]+)\]",
         lambda m: f"[{citation_map[m.group(1)]}]" if m.group(1) in citation_map else m.group(0),
         text,
     )
-    parts = re.split(r"(\$[^$]+\$)", replaced)
+    parts = re.split(r"((?<!\\)\$(?!\s)(?:[^$\n])+?(?<!\s)\$(?!\d))", replaced)
     for part in parts:
         if part.startswith("$") and part.endswith("$") and len(part) > 2:
             latex_expr = part[1:-1].strip()
@@ -359,7 +359,10 @@ def _resolve_image_stream(src: str, assets_map: dict[str, Path]) -> io.BytesIO |
             b64_data = dm.group(2)
             if "svg" in mime_sub:
                 return None  # SVG requires rasterizer; handled gracefully with caption placeholder
-            raw_bytes = base64.b64decode(b64_data)
+            try:
+                raw_bytes = base64.b64decode(b64_data, validate=False)
+            except Exception:
+                return None
 
     if not raw_bytes or ext == ".svg":
         return None
@@ -490,6 +493,31 @@ def _render_sto_title_page(doc: Document, title_cfg: dict[str, Any]) -> None:
     _add_styled_run(p_city, f"{city} {year}", size_pt=12)
 
 
+def _compute_heading_pages(blocks: list[dict[str, Any]], title_enabled: bool) -> list[int]:
+    """Compute realistic page numbers for each heading matching page-break rules."""
+    page_num = 2 if title_enabled else 1
+    first_content = True
+    heading_pages: list[int] = []
+
+    for blk in blocks:
+        btype = blk["type"]
+        starts_new_page = (
+            btype in ("toc", "appendix", "bibliography")
+            or (btype == "heading" and (blk["level"] == 1 or blk["is_structural"]))
+        )
+        if starts_new_page:
+            if not first_content:
+                page_num += 1
+            first_content = False
+        else:
+            first_content = False
+
+        if btype == "heading":
+            heading_pages.append(page_num)
+
+    return heading_pages
+
+
 def _append_body_blocks(
     doc: Document,
     parsed,
@@ -498,6 +526,7 @@ def _append_body_blocks(
 ) -> None:
     """Append STO SGAU formatted body blocks into doc."""
     first_content_block = True
+    heading_pages = _compute_heading_pages(parsed.blocks, title_enabled)
 
     def ensure_page_break() -> None:
         nonlocal first_content_block
@@ -531,7 +560,8 @@ def _append_body_blocks(
                 p_row.paragraph_format.left_indent = Cm(indent_cm)
                 p_row.paragraph_format.line_spacing = 1.5
                 p_row.paragraph_format.space_after = Pt(2)
-                _add_styled_run(p_row, f"{label}  ..........  {idx + (2 if title_enabled else 1)}", size_pt=14)
+                page_no = heading_pages[idx] if idx < len(heading_pages) else (idx + (2 if title_enabled else 1))
+                _add_styled_run(p_row, f"{label}  ..........  {page_no}", size_pt=14)
             continue
 
         if btype == "heading":
@@ -654,7 +684,21 @@ def _append_body_blocks(
             p_img.paragraph_format.keep_with_next = True
 
             if stream is not None:
-                p_img.add_run().add_picture(stream, width=Mm(140))
+                try:
+                    with Image.open(stream) as img:
+                        w_px, h_px = img.size
+                        dpi_val = img.info.get("dpi", (96, 96))
+                        dpi_x = float(dpi_val[0]) if isinstance(dpi_val, (tuple, list)) and dpi_val and dpi_val[0] else 96.0
+                        dpi_y = float(dpi_val[1]) if isinstance(dpi_val, (tuple, list)) and len(dpi_val) > 1 and dpi_val[1] else dpi_x
+                    w_mm = (w_px * 25.4) / max(dpi_x, 72.0)
+                    h_mm = (h_px * 25.4) / max(dpi_y, 72.0)
+                    scale = min(1.0, 140.0 / max(w_mm, 1.0), 180.0 / max(h_mm, 1.0))
+                    target_w_mm = max(10.0, w_mm * scale)
+                    stream.seek(0)
+                    p_img.add_run().add_picture(stream, width=Mm(target_w_mm))
+                except Exception:
+                    stream.seek(0)
+                    p_img.add_run().add_picture(stream, width=Mm(140))
             else:
                 _add_styled_run(p_img, f"[Изображение: {block['title']}]", size_pt=12, italic=True)
 
@@ -876,10 +920,14 @@ def build_zip_bundle_bytes(
     def _repl_b64(match: re.Match[str]) -> str:
         nonlocal counter
         caption, subtype, b64 = match.group(1), match.group(2), match.group(3)
+        try:
+            decoded = base64.b64decode(b64, validate=False)
+        except Exception:
+            return match.group(0)
         ext = "svg" if "svg" in subtype else ("jpg" if "jpeg" in subtype else subtype.split("+")[0])
         fname = f"embedded_{counter}.{ext}"
         counter += 1
-        used_files[fname] = base64.b64decode(b64)  # type: ignore[assignment]
+        used_files[fname] = decoded  # type: ignore[assignment]
         return f"![{caption}](./images/{fname})"
 
     clean_md = re.sub(

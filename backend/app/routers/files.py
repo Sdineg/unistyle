@@ -146,10 +146,12 @@ async def delete_generated_file(
     db: AsyncSession = Depends(get_db),
 ):
     gf = await _get_owned_file(file_id, current_user, db)
-    delete_file_safe(gf.storage_path)
+    paths_to_delete = [gf.storage_path]
     if gf.preview_pdf_path and gf.preview_pdf_path != gf.storage_path:
-        delete_file_safe(gf.preview_pdf_path)
+        paths_to_delete.append(gf.preview_pdf_path)
 
     await db.delete(gf)
     await db.commit()
+    for path in paths_to_delete:
+        delete_file_safe(path)
     return MessageResponse(message="Файл успешно удален из личного кабинета.")

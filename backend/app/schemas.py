@@ -2,11 +2,24 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+
+def _validate_bcrypt_password(v: str) -> str:
+    if len(v.encode("utf-8")) > 72:
+        raise ValueError("Пароль не должен превышать 72 байта (до ~36 кириллических символов).")
+    return v
+
+
+def _validate_title_cfg_size(v: dict[str, Any] | None) -> dict[str, Any] | None:
+    if v is not None and len(json.dumps(v, ensure_ascii=False).encode("utf-8")) > 200_000:
+        raise ValueError("Настройки титульного листа превышают допустимый размер.")
+    return v
 
 
 class RoleOut(BaseModel):
@@ -17,17 +30,27 @@ class RoleOut(BaseModel):
 
 class UserRegister(BaseModel):
     email: EmailStr
-    password: str = Field(min_length=6, max_length=128)
+    password: str = Field(min_length=6, max_length=72)
     full_name: str = Field(min_length=2, max_length=255)
     student_group: str | None = Field(default=None, max_length=64)
     institute: str | None = Field(default=None, max_length=255)
     faculty: str | None = Field(default=None, max_length=255)
     department: str | None = Field(default=None, max_length=255)
 
+    @field_validator("password")
+    @classmethod
+    def check_password_bytes(cls, v: str) -> str:
+        return _validate_bcrypt_password(v)
+
 
 class UserLogin(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(min_length=1, max_length=72)
+
+    @field_validator("password")
+    @classmethod
+    def check_password_bytes(cls, v: str) -> str:
+        return _validate_bcrypt_password(v)
 
 
 class UserUpdate(BaseModel):
@@ -90,23 +113,38 @@ class ProjectAssetOut(BaseModel):
 class ProjectCreate(BaseModel):
     title: str = Field(min_length=1, max_length=255)
     work_type: str = Field(default="КУРСОВАЯ РАБОТА", max_length=120)
-    markdown_content: str | None = None
+    markdown_content: str | None = Field(default=None, max_length=2_000_000)
     title_page_config: dict[str, Any] | None = None
+
+    @field_validator("title_page_config")
+    @classmethod
+    def check_cfg_size(cls, v: dict[str, Any] | None) -> dict[str, Any] | None:
+        return _validate_title_cfg_size(v)
 
 
 class ProjectImportDraft(BaseModel):
     title: str = Field(default="Импортированный отчет", min_length=1, max_length=255)
     work_type: str = Field(default="КУРСОВАЯ РАБОТА", max_length=120)
-    markdown_content: str
+    markdown_content: str = Field(max_length=2_000_000)
     title_page_config: dict[str, Any]
+
+    @field_validator("title_page_config")
+    @classmethod
+    def check_cfg_size(cls, v: dict[str, Any]) -> dict[str, Any]:
+        return _validate_title_cfg_size(v) or {}
 
 
 class ProjectUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=255)
     work_type: str | None = Field(default=None, max_length=120)
-    markdown_content: str | None = None
+    markdown_content: str | None = Field(default=None, max_length=2_000_000)
     title_page_config: dict[str, Any] | None = None
     use_uploaded_title: bool | None = None
+
+    @field_validator("title_page_config")
+    @classmethod
+    def check_cfg_size(cls, v: dict[str, Any] | None) -> dict[str, Any] | None:
+        return _validate_title_cfg_size(v)
 
 
 class ProjectSummaryOut(BaseModel):
@@ -134,7 +172,7 @@ class ProjectDetailOut(BaseModel):
 
 
 class LintRequest(BaseModel):
-    markdown: str
+    markdown: str = Field(max_length=2_000_000)
 
 
 class LintIssueOut(BaseModel):

@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import katex from 'katex';
-import { ParseResult } from '../core/parser';
+import { computeHeadingPageMap, ParseResult } from '../core/parser';
 import { TitlePageConfig, DocumentSettings, ParsedBlock } from '../types/document';
 import { formatStoBibRecord } from '../core/bibEngine';
+import { sanitizeHtml } from '../core/sanitizeHtml';
 import { apiFetchAssetBlobUrl } from '../api/client';
 import { ZoomIn, ZoomOut, Maximize2, Printer } from 'lucide-react';
 
@@ -78,12 +79,12 @@ const FormattedInlineText: React.FC<{ text: string; citationMap: Map<string, num
   text,
   citationMap,
 }) => {
-  let replaced = text;
-  for (const [key, num] of citationMap.entries()) {
-    replaced = replaced.replace(new RegExp(`\\[@${key}\\]`, 'g'), `[${num}]`);
-  }
+  const replaced = text.replace(/\[@([^\]]+)\]/g, (full, key: string) => {
+    const num = citationMap.get(key);
+    return num !== undefined ? `[${num}]` : full;
+  });
 
-  const parts = replaced.split(/(\$[^$]+\$)/g);
+  const parts = replaced.split(/((?<!\\)\$(?!\s)(?:[^$\n])+?(?<!\s)\$(?!\d))/g);
 
   return (
     <>
@@ -124,6 +125,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   titleConfig,
 }) => {
   const [zoomLevel, setZoomLevel] = useState<number>(80);
+  const headingPageMap = computeHeadingPageMap(parseResult.blocks, titleConfig.enabled);
 
   const pages: { id: string; pageNumber: number; blocks: ParsedBlock[]; isTitlePage?: boolean }[] = [];
   let pageCounter = 1;
@@ -169,14 +171,11 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   return (
     <div className="flex-1 flex flex-col h-full bg-desk overflow-hidden relative select-text">
       {/* Top Preview Toolbar */}
-      <div className="h-11 border-b border-line bg-surface/95 px-4 flex items-center justify-between shrink-0 z-20">
+      <div className="no-print h-11 border-b border-line bg-surface/95 px-4 flex items-center justify-between shrink-0 z-20">
         <div className="flex items-center gap-2 text-xs text-muted">
           <span className="font-bold text-ink">Предпросмотр А4</span>
           <span>•</span>
-          <span>
-            {pages.length}{' '}
-            {pages.length === 1 ? 'стр.' : pages.length < 5 ? 'стр.' : 'стр.'}
-          </span>
+          <span>{pages.length} стр.</span>
           <span className="hidden sm:inline">•</span>
           <span className="hidden sm:inline font-mono text-[11px]">
             Поля 30/15/20/20 мм • Номер снизу по центру
@@ -237,7 +236,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               transformOrigin: 'top center',
               width: '210mm',
               minHeight: '297mm',
-              marginBottom: `${((zoomLevel / 100 - 1) * 297 * 3.78) / 2}px`,
+              marginBottom: `${Math.round((zoomLevel / 100 - 1) * 297 * 3.7795)}px`,
             }}
             className="bg-white text-black shadow-page relative font-gost shrink-0 transition-transform duration-100 ease-out flex flex-col justify-between"
           >
@@ -250,7 +249,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                 titleConfig.useUploadedDocx && titleConfig.uploadedHtmlPreview ? (
                   <div
                     className="uploaded-docx-preview h-full flex flex-col justify-between"
-                    dangerouslySetInnerHTML={{ __html: titleConfig.uploadedHtmlPreview }}
+                    dangerouslySetInnerHTML={{ __html: sanitizeHtml(titleConfig.uploadedHtmlPreview) }}
                   />
                 ) : (
                   /* Samara University Appendix A Title Page (STO 02068410-004-2018) */
@@ -369,7 +368,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                                     <span className="pr-2 bg-white relative z-10">{title}</span>
                                     <span className="flex-1 border-b border-dotted border-slate-500 mx-1 mb-1"></span>
                                     <span className="pl-2 text-[12pt]">
-                                      {hIdx + (titleConfig.enabled ? 2 : 1)}
+                                      {headingPageMap.get(h.id) ?? hIdx + (titleConfig.enabled ? 2 : 1)}
                                     </span>
                                   </div>
                                 );

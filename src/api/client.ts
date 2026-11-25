@@ -145,6 +145,8 @@ export async function apiLogout(): Promise<void> {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refresh_token: refresh }),
     });
+  } catch {
+    // Offline or expired server session must not block local logout
   } finally {
     clearTokens();
   }

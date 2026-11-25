@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Modal } from '../UI/Modal';
 import { ProjectAssetItem, TitlePageConfig } from '../../types/document';
 import { parseUploadedTitleDocx } from '../../core/titlePageParser';
+import { sanitizeHtml } from '../../core/sanitizeHtml';
 import { apiDeleteAsset, apiUploadTitleDocx } from '../../api/client';
 import { FileUp, Edit3, Trash2, Check, FileCheck, Loader2 } from 'lucide-react';
 
@@ -199,7 +200,7 @@ export const TitlePageModal: React.FC<TitlePageModalProps> = ({
 
                     {formData.uploadedHtmlPreview && (
                       <div className="bg-white text-black p-4 rounded-lg text-xs max-h-56 overflow-y-auto border border-line font-gost leading-normal">
-                        <div dangerouslySetInnerHTML={{ __html: formData.uploadedHtmlPreview }} />
+                        <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(formData.uploadedHtmlPreview) }} />
                       </div>
                     )}
                   </div>
@@ -385,6 +386,29 @@ export const TitlePageModal: React.FC<TitlePageModalProps> = ({
                       type="text"
                       value={formData.supervisorTitle}
                       onChange={(e) => handleFieldChange('supervisorTitle', e.target.value)}
+                      className="w-full px-3 py-1.5 bg-canvas border border-line rounded-lg text-xs text-ink"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-ink mb-1">Консультант (при наличии):</label>
+                    <input
+                      type="text"
+                      value={formData.consultantName || ''}
+                      onChange={(e) => handleFieldChange('consultantName', e.target.value)}
+                      placeholder="Сидоров С. С."
+                      className="w-full px-3 py-1.5 bg-canvas border border-line rounded-lg text-xs text-ink"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-ink mb-1">Нормоконтролер (при наличии):</label>
+                    <input
+                      type="text"
+                      value={formData.normocontrolName || ''}
+                      onChange={(e) => handleFieldChange('normocontrolName', e.target.value)}
+                      placeholder="Кузнецов К. К."
                       className="w-full px-3 py-1.5 bg-canvas border border-line rounded-lg text-xs text-ink"
                     />
                   </div>
