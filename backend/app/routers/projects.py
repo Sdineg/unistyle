@@ -1,14 +1,16 @@
 """CRUD endpoints for student document projects with strict owner data isolation."""
 
-import base64
-import re
+import logging
 import uuid
+from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.config import get_settings
 from app.database import get_db
 from app.defaults import DEFAULT_STO_MARKDOWN, build_title_config_for_user
 from app.models import GeneratedFile, Project, ProjectAsset, User
@@ -22,15 +24,37 @@ from app.schemas import (
     ProjectUpdate,
 )
 from app.security import get_current_user
+from app.services.data_uri import image_ext_for_subtype, iter_markdown_data_images, parse_data_uri
 from app.services.html_sanitizer import sanitize_html
 from app.services.storage import build_asset_rel_path, delete_file_safe, save_bytes
+from app.services.svg_sanitizer import SvgValidationError, sanitize_svg_bytes
 
 router = APIRouter(prefix="/projects", tags=["Projects"])
+settings = get_settings()
+logger = logging.getLogger(__name__)
 
-_INLINE_B64_IMG_RE = re.compile(
-    r"!\[([^\]]*)\]\((data:image/(png|jpeg|jpg|webp|svg\+xml);base64,([^)]+))\)",
-    re.IGNORECASE,
-)
+_TITLE_CFG_STRING_LIMITS: dict[str, int] = {
+    "ministry": 500,
+    "university": 1500,
+    "institute": 500,
+    "faculty": 500,
+    "department": 500,
+    "workType": 120,
+    "direction": 500,
+    "educationLevel": 255,
+    "profile": 500,
+    "topic": 1000,
+    "studentName": 255,
+    "studentGroup": 64,
+    "supervisorName": 255,
+    "supervisorTitle": 255,
+    "consultantName": 255,
+    "normocontrolName": 255,
+    "city": 120,
+    "year": 16,
+    "uploadedFileName": 255,
+    "uploadedAssetId": 64,
+}
 
 
 async def get_owned_project(
@@ -52,15 +76,82 @@ async def get_owned_project(
     return project
 
 
+def _coerce_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("", "0", "false", "no", "off"):
+            return False
+        if lowered in ("1", "true", "yes", "on"):
+            return True
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return default
+
+
+def _to_millisecond_precision(value: datetime) -> datetime:
+    """Normalize timestamps for conflict checks (JS ISO strings keep milliseconds)."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).replace(microsecond=(value.microsecond // 1000) * 1000)
+
+
+def _truncate_utf8(text: str, limit: int) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= limit:
+        return text
+    return encoded[:limit].decode("utf-8", errors="ignore")
+
+
 def _sanitize_title_cfg(raw_cfg: dict | None) -> dict:
     cfg = dict(raw_cfg or {})
     cfg.pop("uploadedDocxData", None)
+
+    for key, limit in _TITLE_CFG_STRING_LIMITS.items():
+        if key not in cfg or cfg[key] is None:
+            continue
+        value = cfg[key] if isinstance(cfg[key], str) else str(cfg[key])
+        cfg[key] = value[:limit]
+
+    for key in ("enabled", "useUploadedDocx"):
+        if key in cfg:
+            cfg[key] = _coerce_bool(cfg[key], default=(key == "enabled"))
+
     preview = cfg.get("uploadedHtmlPreview")
     if isinstance(preview, str):
-        cfg["uploadedHtmlPreview"] = sanitize_html(preview)
+        cfg["uploadedHtmlPreview"] = _truncate_utf8(
+            sanitize_html(preview), settings.MAX_TITLE_CONFIG_BYTES
+        )
     elif preview is not None:
         cfg["uploadedHtmlPreview"] = None
+
     return cfg
+
+
+def _reset_uploaded_title(cfg: dict) -> dict:
+    """Clear uploaded-title metadata for a project that cannot have a title asset yet."""
+    cfg["useUploadedDocx"] = False
+    cfg["uploadedFileName"] = None
+    cfg["uploadedHtmlPreview"] = None
+    cfg["uploadedAssetId"] = None
+    return cfg
+
+
+def _sync_uploaded_title(project: Project, desired: bool) -> None:
+    """Keep ``use_uploaded_title`` and ``title_page_config.useUploadedDocx`` consistent."""
+    has_title_asset = any(asset.asset_type == "title_docx" for asset in project.assets)
+    final_value = bool(desired and has_title_asset)
+
+    project.use_uploaded_title = final_value
+    cfg = dict(project.title_page_config or {})
+    cfg["useUploadedDocx"] = final_value
+    if not has_title_asset:
+        cfg["uploadedFileName"] = None
+        cfg["uploadedHtmlPreview"] = None
+        cfg["uploadedAssetId"] = None
+    project.title_page_config = cfg
 
 
 def _to_project_detail(project: Project) -> ProjectDetailOut:
@@ -152,13 +243,15 @@ async def create_project(
             work_type=payload.work_type.strip(),
         )
     )
+    _reset_uploaded_title(title_cfg)
+
     project = Project(
         owner_id=current_user.id,
         title=payload.title.strip(),
         work_type=payload.work_type.strip(),
         markdown_content=payload.markdown_content if payload.markdown_content is not None else DEFAULT_STO_MARKDOWN,
         title_page_config=title_cfg,
-        use_uploaded_title=bool(title_cfg.get("useUploadedDocx", False)),
+        use_uploaded_title=False,
     )
     db.add(project)
     await db.commit()
@@ -180,56 +273,80 @@ async def import_guest_draft(
     project_id = uuid.uuid4()
     markdown = payload.markdown_content
     created_assets: list[ProjectAsset] = []
+    total_bytes = 0
 
-    # Extract heavy inline base64 raster images (keep tiny inline SVGs or convert raster to project assets)
-    matches = list(_INLINE_B64_IMG_RE.finditer(markdown))
-    for m in matches:
-        caption = m.group(1).strip() or "Иллюстрация"
-        subtype = m.group(3).lower()
-        b64_raw = m.group(4)
-        if subtype == "svg+xml":
-            continue
-        try:
-            raw_bytes = base64.b64decode(b64_raw)
-        except Exception:
-            continue
+    # Move inline data-URI images (base64 and utf8/charset-encoded SVG) into project assets.
+    try:
+        for match in list(iter_markdown_data_images(markdown)):
+            caption = (match.group(1).strip() or "Иллюстрация")[:255]
+            parsed = parse_data_uri(match.group(2))
+            if not parsed:
+                continue
 
-        ext = "jpg" if subtype in ("jpeg", "jpg") else subtype
-        mime = f"image/{'jpeg' if ext == 'jpg' else ext}"
-        asset_id = uuid.uuid4()
-        rel_path = build_asset_rel_path(current_user.id, project_id, asset_id, ext)
-        save_bytes(rel_path, raw_bytes)
+            subtype, raw_bytes = parsed
+            mapping = image_ext_for_subtype(subtype)
+            if mapping is None or not raw_bytes:
+                continue
+            if len(raw_bytes) > settings.MAX_ASSET_SIZE_BYTES:
+                continue
 
-        asset = ProjectAsset(
-            id=asset_id,
-            project_id=project_id,
+            ext, mime = mapping
+            if mime == "image/svg+xml":
+                try:
+                    raw_bytes = sanitize_svg_bytes(
+                        raw_bytes, max_bytes=settings.MAX_ASSET_SIZE_BYTES
+                    )
+                except SvgValidationError as exc:
+                    logger.warning(
+                        "Пропущено небезопасное inline SVG при импорте черновика: %s",
+                        exc,
+                    )
+                    continue
+                if len(raw_bytes) > settings.MAX_ASSET_SIZE_BYTES:
+                    continue
+
+            if total_bytes + len(raw_bytes) > settings.MAX_IMPORT_TOTAL_BYTES:
+                break
+
+            asset_id = uuid.uuid4()
+            rel_path = build_asset_rel_path(current_user.id, project_id, asset_id, ext)
+            asset = ProjectAsset(
+                id=asset_id,
+                project_id=project_id,
+                owner_id=current_user.id,
+                asset_type="image",
+                original_filename=f"imported_{len(created_assets) + 1}.{ext}",
+                mime_type=mime,
+                size_bytes=len(raw_bytes),
+                storage_path=rel_path,
+                caption=caption,
+            )
+            created_assets.append(asset)
+            save_bytes(rel_path, raw_bytes)
+            total_bytes += len(raw_bytes)
+            markdown = markdown.replace(match.group(0), f"![{caption}](asset://{asset_id})", 1)
+
+        clean_cfg = _sanitize_title_cfg(payload.title_page_config)
+        _reset_uploaded_title(clean_cfg)
+
+        project = Project(
+            id=project_id,
             owner_id=current_user.id,
-            asset_type="image",
-            original_filename=f"imported_{len(created_assets) + 1}.{ext}",
-            mime_type=mime,
-            size_bytes=len(raw_bytes),
-            storage_path=rel_path,
-            caption=caption,
+            title=payload.title.strip(),
+            work_type=payload.work_type.strip(),
+            markdown_content=markdown,
+            title_page_config=clean_cfg,
+            use_uploaded_title=False,
         )
-        created_assets.append(asset)
-        markdown = markdown.replace(m.group(0), f"![{caption}](asset://{asset_id})", 1)
-
-    clean_cfg = _sanitize_title_cfg(payload.title_page_config)
-    clean_cfg["useUploadedDocx"] = False
-
-    project = Project(
-        id=project_id,
-        owner_id=current_user.id,
-        title=payload.title.strip(),
-        work_type=payload.work_type.strip(),
-        markdown_content=markdown,
-        title_page_config=clean_cfg,
-        use_uploaded_title=False,
-    )
-    db.add(project)
-    for asset in created_assets:
-        db.add(asset)
-    await db.commit()
+        db.add(project)
+        for asset in created_assets:
+            db.add(asset)
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        for asset in created_assets:
+            delete_file_safe(asset.storage_path)
+        raise
 
     loaded = await get_owned_project(project.id, current_user, db, with_assets=True)
     return _to_project_detail(loaded)
@@ -254,16 +371,32 @@ async def update_project(
 ):
     project = await get_owned_project(project_id, current_user, db, with_assets=True)
 
+    if payload.expected_updated_at is not None:
+        if _to_millisecond_precision(project.updated_at) != _to_millisecond_precision(
+            payload.expected_updated_at
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Проект был изменен в другой вкладке. Обновите данные и повторите попытку.",
+            )
+
+    desired_uploaded_title = project.use_uploaded_title
+    if payload.title_page_config is not None:
+        new_cfg = _sanitize_title_cfg(payload.title_page_config)
+        if "useUploadedDocx" in new_cfg:
+            desired_uploaded_title = bool(new_cfg.get("useUploadedDocx"))
+        project.title_page_config = new_cfg
+
     if payload.title is not None:
         project.title = payload.title.strip()
     if payload.work_type is not None:
         project.work_type = payload.work_type.strip()
     if payload.markdown_content is not None:
         project.markdown_content = payload.markdown_content
-    if payload.title_page_config is not None:
-        project.title_page_config = _sanitize_title_cfg(payload.title_page_config)
     if payload.use_uploaded_title is not None:
-        project.use_uploaded_title = payload.use_uploaded_title
+        desired_uploaded_title = payload.use_uploaded_title
+
+    _sync_uploaded_title(project, desired_uploaded_title)
 
     await db.commit()
     loaded = await get_owned_project(project.id, current_user, db, with_assets=True)

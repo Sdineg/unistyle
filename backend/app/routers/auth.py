@@ -14,6 +14,7 @@ from app.models import RefreshSession, Role, User
 from app.schemas import (
     LogoutRequest,
     MessageResponse,
+    PasswordChange,
     RefreshRequest,
     TokenPair,
     UserLogin,
@@ -187,6 +188,34 @@ async def logout(
 
     await db.commit()
     return MessageResponse(message="Выход выполнен, сессия успешно завершена.")
+
+
+@router.post("/change-password", response_model=MessageResponse, summary="Смена пароля с отзывом refresh-сессий")
+async def change_password(
+    payload: PasswordChange,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if not verify_password(payload.current_password, current_user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Текущий пароль указан неверно.",
+        )
+
+    current_user.password_hash = hash_password(payload.new_password)
+
+    now = datetime.now(timezone.utc)
+    sessions_res = await db.execute(
+        select(RefreshSession).where(
+            RefreshSession.user_id == current_user.id,
+            RefreshSession.revoked_at.is_(None),
+        )
+    )
+    for session_row in sessions_res.scalars().all():
+        session_row.revoked_at = now
+
+    await db.commit()
+    return MessageResponse(message="Пароль изменен. Все refresh-сессии отозваны.")
 
 
 @router.get("/me", response_model=UserOut, summary="Текущий пользователь")

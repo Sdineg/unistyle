@@ -96,6 +96,21 @@ class MessageResponse(BaseModel):
     message: str
 
 
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=6, max_length=72)
+    new_password: str = Field(min_length=6, max_length=72)
+
+    @field_validator("current_password", "new_password")
+    @classmethod
+    def check_password_bytes(cls, v: str) -> str:
+        return _validate_bcrypt_password(v)
+
+
+class AdminUserUpdate(BaseModel):
+    is_active: bool | None = None
+    role_code: Literal["student", "admin"] | None = None
+
+
 class ProjectAssetOut(BaseModel):
     id: uuid.UUID
     project_id: uuid.UUID
@@ -140,6 +155,7 @@ class ProjectUpdate(BaseModel):
     markdown_content: str | None = Field(default=None, max_length=2_000_000)
     title_page_config: dict[str, Any] | None = None
     use_uploaded_title: bool | None = None
+    expected_updated_at: datetime | None = None
 
     @field_validator("title_page_config")
     @classmethod
