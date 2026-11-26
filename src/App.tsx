@@ -50,6 +50,16 @@ function asText(value: unknown): string {
   return String(value);
 }
 
+function readStoredGuestTitleConfig(fallback: TitlePageConfig = DEFAULT_TITLE_PAGE): TitlePageConfig {
+  const saved = localStorage.getItem(GUEST_TITLE_KEY);
+  if (!saved) return fallback;
+  try {
+    return { ...DEFAULT_TITLE_PAGE, ...JSON.parse(saved) };
+  } catch {
+    return fallback;
+  }
+}
+
 export const App: React.FC = () => {
   const { user, isAuthenticated, isLoading: authLoading, logout } = useAuth();
 
@@ -66,15 +76,9 @@ export const App: React.FC = () => {
     return localStorage.getItem(GUEST_MD_KEY) || DEFAULT_MARKDOWN;
   });
 
-  const [titleConfig, setTitleConfig] = useState<TitlePageConfig>(() => {
-    const saved = localStorage.getItem(GUEST_TITLE_KEY);
-    if (!saved) return DEFAULT_TITLE_PAGE;
-    try {
-      return { ...DEFAULT_TITLE_PAGE, ...JSON.parse(saved) };
-    } catch {
-      return DEFAULT_TITLE_PAGE;
-    }
-  });
+  const [titleConfig, setTitleConfig] = useState<TitlePageConfig>(() =>
+    readStoredGuestTitleConfig(DEFAULT_TITLE_PAGE)
+  );
 
   const [storedImages, setStoredImages] = useState<StoredImage[]>([]);
 
@@ -107,6 +111,7 @@ export const App: React.FC = () => {
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'info' | 'error' } | null>(
     null
   );
+  const [autosaveConflict, setAutosaveConflict] = useState<boolean>(false);
   const [serverLintErrors, setServerLintErrors] = useState<LintMessage[] | null>(null);
 
   const skipNextAutosaveRef = useRef<boolean>(false);
@@ -115,6 +120,8 @@ export const App: React.FC = () => {
   const autosaveHaltedRef = useRef<boolean>(false);
   const autosaveErrorNotifiedRef = useRef<boolean>(false);
   const conflictNotifiedRef = useRef<boolean>(false);
+  const wasAuthenticatedRef = useRef<boolean>(false);
+  const manualLogoutRef = useRef<boolean>(false);
   const lintSequenceRef = useRef<number>(0);
   const quotaNotifiedRef = useRef<boolean>(false);
   const autoFixInFlightRef = useRef<boolean>(false);
@@ -165,19 +172,20 @@ export const App: React.FC = () => {
     [notify]
   );
 
-  // Save guest draft to localStorage ONLY when in guest mode
+  // Save guest draft to localStorage ONLY when genuinely in guest mode
+  // (never overwrite guest storage while transitioning down from an expired session).
   useEffect(() => {
-    if (!isAuthenticated) {
+    if (!authLoading && !isAuthenticated && !wasAuthenticatedRef.current) {
       safeSetGuestStorage(GUEST_MD_KEY, markdown);
     }
-  }, [markdown, isAuthenticated, safeSetGuestStorage]);
+  }, [markdown, isAuthenticated, authLoading, safeSetGuestStorage]);
 
   useEffect(() => {
-    if (!isAuthenticated) {
+    if (!authLoading && !isAuthenticated && !wasAuthenticatedRef.current) {
       const serializable = { ...titleConfig, uploadedDocxData: undefined };
       safeSetGuestStorage(GUEST_TITLE_KEY, JSON.stringify(serializable));
     }
-  }, [titleConfig, isAuthenticated, safeSetGuestStorage]);
+  }, [titleConfig, isAuthenticated, authLoading, safeSetGuestStorage]);
 
   // Serializes PATCH requests so a manual flush (export/logout) and a debounced
   // autosave never race each other with the same expected_updated_at value.
@@ -233,6 +241,10 @@ export const App: React.FC = () => {
     async (projectId: string, syncTitleMetadata = false) => {
       try {
         const detail = await apiGetProject(projectId);
+        // Sync expected_updated_at whenever server endpoints (like title-docx upload/delete)
+        // mutate project metadata, preventing a false single-tab 409 on the next autosave.
+        projectUpdatedAtRef.current.set(detail.id, detail.updated_at);
+        lastKeepaliveMarkdownRef.current.delete(detail.id);
         setServerAssets(detail.assets);
         if (syncTitleMetadata) {
           const titleAsset = detail.assets.find((a) => a.asset_type === 'title_docx');
@@ -263,6 +275,7 @@ export const App: React.FC = () => {
         autosaveHaltedRef.current = false;
         autosaveErrorNotifiedRef.current = false;
         conflictNotifiedRef.current = false;
+        setAutosaveConflict(false);
         setActiveProjectId(detail.id);
         setActiveProjectTitle(detail.title);
         setMarkdown(detail.markdown_content);
@@ -286,15 +299,40 @@ export const App: React.FC = () => {
     [notify]
   );
 
-  // Sync user's latest project on initial authenticated mount
+  // Sync user's latest project on initial authenticated mount, and cleanly restore guest draft on logout/expiry.
   useEffect(() => {
     if (authLoading) return;
     if (!isAuthenticated) {
+      const lostSession = wasAuthenticatedRef.current;
+      wasAuthenticatedRef.current = false;
+
+      lastKeepaliveMarkdownRef.current.clear();
+      autosaveHaltedRef.current = false;
+      autosaveErrorNotifiedRef.current = false;
+      conflictNotifiedRef.current = false;
+      setAutosaveConflict(false);
       setActiveProjectId(null);
       setActiveProjectTitle(null);
       setServerAssets([]);
+      setShowImportDraftBanner(false);
+      setView('editor');
+
+      if (lostSession) {
+        setMarkdown(localStorage.getItem(GUEST_MD_KEY) || DEFAULT_MARKDOWN);
+        setTitleConfig(readStoredGuestTitleConfig(DEFAULT_TITLE_PAGE));
+        const isManual = manualLogoutRef.current;
+        manualLogoutRef.current = false;
+        notify(
+          isManual
+            ? 'Вы вышли из аккаунта'
+            : 'Сессия истекла — выполнен переход в гостевой режим',
+          'info'
+        );
+      }
       return;
     }
+
+    wasAuthenticatedRef.current = true;
 
     let active = true;
     (async () => {
@@ -315,6 +353,7 @@ export const App: React.FC = () => {
           autosaveHaltedRef.current = false;
           autosaveErrorNotifiedRef.current = false;
           conflictNotifiedRef.current = false;
+          setAutosaveConflict(false);
           setActiveProjectId(created.id);
           setActiveProjectTitle(created.title);
           setMarkdown(created.markdown_content);
@@ -383,12 +422,13 @@ export const App: React.FC = () => {
           }
 
           // Another tab has already saved a newer version. Keep local edits
-          // visible and stop autosaving until the project is reopened.
+          // visible and stop autosaving until the conflict is resolved.
           autosaveHaltedRef.current = true;
+          setAutosaveConflict(true);
           if (!conflictNotifiedRef.current) {
             conflictNotifiedRef.current = true;
             notify(
-              'Проект изменён в другой вкладке. Автосохранение остановлено — откройте проект заново, чтобы не потерять правки.',
+              'Проект изменён в другой вкладке. Автосохранение остановлено — выберите действие на панели сверху.',
               'error'
             );
           }
@@ -546,8 +586,34 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleOverwriteConflictWithLocal = async () => {
+    if (!isAuthenticated || !activeProjectId) return;
+    setIsSavingProject(true);
+    try {
+      const latest = await apiGetProject(activeProjectId);
+      projectUpdatedAtRef.current.set(latest.id, latest.updated_at);
+      lastKeepaliveMarkdownRef.current.delete(latest.id);
+      autosaveHaltedRef.current = false;
+      autosaveErrorNotifiedRef.current = false;
+      conflictNotifiedRef.current = false;
+      setAutosaveConflict(false);
+      await enqueueProjectSave();
+      notify('Локальные правки сохранены поверх версии сервера', 'success');
+    } catch (err: any) {
+      autosaveHaltedRef.current = true;
+      setAutosaveConflict(true);
+      notify(err?.message || 'Не удалось перезаписать версию проекта', 'error');
+    } finally {
+      setIsSavingProject(false);
+    }
+  };
+
   const handleServerExport = async (format: 'docx' | 'pdf' | 'zip' | 'md_base64') => {
     if (!isAuthenticated || !activeProjectId) return;
+    if (autosaveHaltedRef.current) {
+      notify('Сначала разрешите конфликт версий на верхней панели.', 'error');
+      return;
+    }
     setIsGeneratingDocx(true);
     try {
       await flushCurrentProjectSave();
@@ -652,8 +718,7 @@ export const App: React.FC = () => {
   const handleImportGuestDraft = async () => {
     try {
       const guestMd = localStorage.getItem(GUEST_MD_KEY) || markdown;
-      const guestCfgRaw = localStorage.getItem(GUEST_TITLE_KEY);
-      const guestCfg = guestCfgRaw ? { ...DEFAULT_TITLE_PAGE, ...JSON.parse(guestCfgRaw) } : titleConfig;
+      const guestCfg = readStoredGuestTitleConfig(titleConfig);
       const hadUploadedTitle = !!guestCfg.useUploadedDocx;
 
       const created = await apiImportGuestDraft({
@@ -683,29 +748,8 @@ export const App: React.FC = () => {
         // Best effort: logout must still work if the save fails.
       }
     }
+    manualLogoutRef.current = true;
     await logout();
-    lastKeepaliveMarkdownRef.current.clear();
-    autosaveHaltedRef.current = false;
-    autosaveErrorNotifiedRef.current = false;
-    conflictNotifiedRef.current = false;
-    setActiveProjectId(null);
-    setActiveProjectTitle(null);
-    setServerAssets([]);
-    setShowImportDraftBanner(false);
-    setView('editor');
-    const savedGuestMd = localStorage.getItem(GUEST_MD_KEY) || DEFAULT_MARKDOWN;
-    setMarkdown(savedGuestMd);
-    const savedGuestTitleRaw = localStorage.getItem(GUEST_TITLE_KEY);
-    if (savedGuestTitleRaw) {
-      try {
-        setTitleConfig({ ...DEFAULT_TITLE_PAGE, ...JSON.parse(savedGuestTitleRaw) });
-      } catch {
-        setTitleConfig(DEFAULT_TITLE_PAGE);
-      }
-    } else {
-      setTitleConfig(DEFAULT_TITLE_PAGE);
-    }
-    notify('Вы вышли из аккаунта', 'info');
   };
 
   const uploadedTitleAsset = serverAssets.find((a) => a.asset_type === 'title_docx') || null;
@@ -731,6 +775,34 @@ export const App: React.FC = () => {
         onResetToDefault={handleResetToDefault}
         isGeneratingDocx={isGeneratingDocx}
       />
+
+      {/* Persistent Version Conflict Recovery Banner */}
+      {autosaveConflict && isAuthenticated && activeProjectId && (
+        <div className="bg-rose-50 border-b border-rose-200 px-4 py-2 flex flex-wrap items-center justify-between gap-3 text-xs shrink-0">
+          <div className="flex items-center gap-2 text-rose-900 font-medium">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>
+              Проект изменён в другой вкладке. Автосохранение остановлено, чтобы не затереть чужие правки.
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => loadServerProject(activeProjectId, false)}
+              className="px-3 py-1 bg-white hover:bg-rose-100 text-rose-900 border border-rose-300 rounded-lg font-bold transition-colors"
+            >
+              Загрузить с сервера
+            </button>
+            <button
+              type="button"
+              onClick={handleOverwriteConflictWithLocal}
+              className="px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold transition-colors"
+            >
+              Сохранить мои правки поверх
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Optional Guest Draft Import Banner */}
       {showImportDraftBanner && isAuthenticated && (
@@ -782,6 +854,7 @@ export const App: React.FC = () => {
             autosaveHaltedRef.current = false;
             autosaveErrorNotifiedRef.current = false;
             conflictNotifiedRef.current = false;
+            setAutosaveConflict(false);
             setMarkdown(DEFAULT_MARKDOWN);
             setTitleConfig(DEFAULT_TITLE_PAGE);
           }}

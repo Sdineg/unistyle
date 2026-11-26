@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import unittest
 
-from app.rate_limit_rules import RateLimitRule, build_default_rules
+from app.rate_limit_rules import (
+    RateLimitRule,
+    build_default_pattern_rules,
+    build_default_rules,
+    match_rate_limit_rule,
+)
 
 AUTH_PATHS = (
     "/api/v1/auth/login",
@@ -58,6 +63,58 @@ class BuildDefaultRulesTests(unittest.TestCase):
         )
         self.assertEqual(rules["/api/v1/auth/login"], RateLimitRule(10, 60))
         self.assertEqual(rules["/api/v1/documents/lint"], RateLimitRule(120, 60))
+
+
+class PatternRulesTests(unittest.TestCase):
+    def test_expensive_project_endpoints_match_shared_buckets(self) -> None:
+        exact = build_default_rules("/api/v1")
+        patterns = build_default_pattern_rules("/api/v1", export_attempts=5, upload_attempts=12)
+
+        exp_a = match_rate_limit_rule("/api/v1/projects/proj-1/export", "POST", exact, patterns)
+        exp_b = match_rate_limit_rule("/api/v1/projects/proj-2/export", "POST", exact, patterns)
+        self.assertEqual(exp_a, ("projects:export", 5, 60))
+        self.assertEqual(exp_b, exp_a)
+
+        title = match_rate_limit_rule(
+            "/api/v1/projects/proj-1/assets/title-docx", "POST", exact, patterns
+        )
+        self.assertEqual(title, ("projects:title-docx", 5, 60))
+
+        img = match_rate_limit_rule(
+            "/api/v1/projects/proj-1/assets/image", "POST", exact, patterns
+        )
+        self.assertEqual(img, ("projects:asset-image", 12, 60))
+
+        imp = match_rate_limit_rule("/api/v1/projects/import-draft", "POST", exact, patterns)
+        self.assertEqual(imp, ("projects:import-draft", 5, 60))
+
+    def test_get_requests_and_unknown_routes_do_not_match(self) -> None:
+        exact = build_default_rules("/api/v1")
+        patterns = build_default_pattern_rules("/api/v1")
+        self.assertIsNone(
+            match_rate_limit_rule("/api/v1/projects/proj-1/export", "GET", exact, patterns)
+        )
+        self.assertIsNone(
+            match_rate_limit_rule("/api/v1/projects", "GET", exact, patterns)
+        )
+
+    def test_non_positive_pattern_limits_fall_back_to_defaults(self) -> None:
+        patterns = build_default_pattern_rules(
+            "/api/v1/",
+            export_attempts=0,
+            export_window=-1,
+            upload_attempts=-3,
+            upload_window=0,
+        )
+        exact = build_default_rules("/api/v1/")
+        self.assertEqual(
+            match_rate_limit_rule("/api/v1/projects/a/export", "POST", exact, patterns),
+            ("projects:export", 20, 60),
+        )
+        self.assertEqual(
+            match_rate_limit_rule("/api/v1/projects/a/assets/image", "POST", exact, patterns),
+            ("projects:asset-image", 60, 60),
+        )
 
 
 if __name__ == "__main__":

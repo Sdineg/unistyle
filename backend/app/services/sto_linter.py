@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import csv
+from dataclasses import dataclass
 import re
 from typing import Any
 
-from app.services.sto_parser import STRUCTURAL_HEADINGS, detect_csv_delimiter, parse_markdown_to_sto
+from app.services.sto_parser import (
+    STRUCTURAL_HEADINGS,
+    _is_fence_opener,
+    detect_csv_delimiter,
+    parse_markdown_to_sto,
+)
 
 FORBIDDEN_RU_LETTERS = {"Ё", "З", "Й", "О", "Ч", "Ь", "Ъ", "Ы"}
 _LIST_ITEM_RE = re.compile(r"^(\s*)([-*•—]|(?:\d+|[а-яёa-z])[\.\)])\s+(.*)$", re.IGNORECASE)
@@ -52,10 +58,179 @@ def _can_lowercase_first_word(text: str) -> bool:
     return normalized in _SAFE_LOWERCASE_FIRST_WORDS
 
 
-def _parse_csv_cells(raw_line: str) -> list[str]:
-    delimiter = detect_csv_delimiter(raw_line)
-    row = next(csv.reader([raw_line], delimiter=delimiter, skipinitialspace=True), [])
+def _has_valid_close_ahead(lines: list[str], start_idx: int) -> bool:
+    """Return True if the first ``:::`` close precedes any new fence opener."""
+    close_idx = next(
+        (j for j in range(start_idx + 1, len(lines)) if lines[j].strip() == ":::"),
+        None,
+    )
+    opener_idx = next(
+        (j for j in range(start_idx + 1, len(lines)) if _is_fence_opener(lines[j].strip())),
+        None,
+    )
+    return close_idx is not None and (opener_idx is None or close_idx < opener_idx)
+
+
+def _advance_quote_state(line: str, in_quotes: bool = False, delimiter: str | None = None) -> bool:
+    """Track whether a physical CSV line ends inside an open quoted field."""
+    open_quote = in_quotes
+    at_field_start = not in_quotes
+    i = 0
+    n = len(line)
+
+    while i < n:
+        ch = line[i]
+        if open_quote:
+            if ch == '"':
+                if i + 1 < n and line[i + 1] == '"':
+                    i += 2
+                    continue
+                open_quote = False
+                at_field_start = False
+            i += 1
+            continue
+
+        if at_field_start and ch in (" ", "\t"):
+            i += 1
+            continue
+
+        if ch == '"' and at_field_start:
+            open_quote = True
+            at_field_start = False
+            i += 1
+            continue
+
+        is_delim = ch == delimiter if delimiter else ch in (",", ";")
+        if is_delim:
+            at_field_start = True
+            i += 1
+            continue
+
+        at_field_start = False
+        i += 1
+
+    return open_quote
+
+
+def _is_comment_title_line(stripped: str) -> bool:
+    return (
+        (stripped.startswith("#") or stripped.startswith("//"))
+        and "," not in stripped
+        and ";" not in stripped
+    )
+
+
+def _detect_table_delimiter(lines: list[str], table_idx: int, has_explicit_title: bool) -> str:
+    """Detect ',' or ';' for an entire ``:::table`` block rather than row-by-row."""
+    sample_lines: list[str] = []
+    skipped_comment = has_explicit_title
+    for raw in lines[table_idx + 1 :]:
+        s = raw.strip()
+        if s == ":::" or _is_fence_opener(s):
+            break
+        if not s:
+            continue
+        if not skipped_comment:
+            skipped_comment = True
+            if _is_comment_title_line(s):
+                continue
+        sample_lines.append(raw)
+        if len(sample_lines) >= 6:
+            break
+    return detect_csv_delimiter("\n".join(sample_lines))
+
+
+def _parse_csv_cells(raw_line: str, delimiter: str | None = None) -> list[str]:
+    sep = delimiter or detect_csv_delimiter(raw_line)
+    row = next(csv.reader([raw_line], delimiter=sep, skipinitialspace=True), [])
     return [c.strip() for c in row]
+
+
+@dataclass
+class _FenceState:
+    """Shared fence and multi-line table CSV state tracker for linter and autofix."""
+
+    in_fence: bool = False
+    in_table: bool = False
+    table_in_quotes: bool = False
+    table_delimiter: str = ","
+    table_expect_comment_title: bool = False
+    fence_opener: str | None = None
+    fence_closed_ahead: bool = False
+
+    def reset(self) -> None:
+        self.in_fence = False
+        self.in_table = False
+        self.table_in_quotes = False
+        self.table_expect_comment_title = False
+        self.fence_opener = None
+        self.fence_closed_ahead = False
+
+    def step(self, lines: list[str], idx: int, raw_line: str, stripped: str) -> str:
+        if stripped == ":::":
+            self.reset()
+            return "close"
+
+        # A new fence opener terminates an outer unclosed fence before table CSV checks.
+        if (self.in_fence or self.in_table) and _is_fence_opener(stripped):
+            self.reset()
+
+        if (
+            (self.in_fence or self.in_table)
+            and stripped.startswith("#")
+            and self.fence_opener != "appendix"
+            and not self.fence_closed_ahead
+        ):
+            self.reset()
+
+        if self.in_table and stripped:
+            if self.table_expect_comment_title:
+                self.table_expect_comment_title = False
+                if _is_comment_title_line(stripped):
+                    return "table_skip"
+            if self.table_in_quotes:
+                self.table_in_quotes = _advance_quote_state(raw_line, True, self.table_delimiter)
+                return "table_skip"
+            if _advance_quote_state(raw_line, False, self.table_delimiter):
+                self.table_in_quotes = True
+                return "table_skip"
+            return "table_row"
+
+        if self.in_fence:
+            return "fence_skip"
+
+        if stripped.startswith(":::table"):
+            has_close = _has_valid_close_ahead(lines, idx)
+            self.in_fence = has_close
+            self.in_table = has_close
+            self.table_in_quotes = False
+            self.fence_closed_ahead = has_close
+            self.fence_opener = "other" if has_close else None
+            has_explicit_title = bool(re.search(r'title\s*=\s*["\'][^"\']+["\']', stripped, re.IGNORECASE))
+            self.table_expect_comment_title = not has_explicit_title
+            self.table_delimiter = _detect_table_delimiter(lines, idx, has_explicit_title)
+            return "table_opener"
+
+        if stripped.startswith(":::toc"):
+            self.fence_opener = None
+            self.fence_closed_ahead = False
+            return "toc_opener"
+
+        if stripped.startswith(":::"):
+            has_close = _has_valid_close_ahead(lines, idx)
+            self.in_fence = has_close
+            self.in_table = False
+            self.table_in_quotes = False
+            self.table_expect_comment_title = False
+            self.fence_closed_ahead = has_close
+            self.fence_opener = (
+                ("appendix" if stripped.startswith(":::appendix") else "other")
+                if has_close
+                else None
+            )
+            return "other_opener"
+
+        return "outside"
 
 
 def _format_csv_cells(cells: list[str], delimiter: str = ",") -> str:
@@ -75,21 +250,47 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
     lines = markdown.replace("\r\n", "\n").split("\n")
     parsed = parse_markdown_to_sto(markdown)
 
-    # Track blocks we should skip for raw line checks (inside :::table, :::bib, :::appendix)
-    in_fence = False
+    state = _FenceState()
+    table_lines: list[int] = []
     last_heading_level = 0
 
     for idx, raw_line in enumerate(lines):
         stripped = raw_line.strip()
-        if stripped.startswith(":::"):
-            if in_fence:
-                if stripped == ":::":
-                    in_fence = False
-            elif stripped != ":::" and not stripped.startswith(":::toc"):
-                if any(lines[j].strip() == ":::" for j in range(idx + 1, len(lines))):
-                    in_fence = True
+        action = state.step(lines, idx, raw_line, stripped)
+
+        if action == "table_row":
+            cells = _parse_csv_cells(raw_line, state.table_delimiter)
+            if any(c == "" for c in cells):
+                errors.append(
+                    {
+                        "id": f"err_tab_empty_{idx}",
+                        "line": idx + 1,
+                        "severity": "info",
+                        "category": "tables",
+                        "title": "Пустые ячейки в таблице",
+                        "message": "По СТО п. 6.2.7 пустые ячейки таблицы не допускаются — при отсутствии данных ставится прочерк «-».",
+                        "ruleCode": "STO-6.2.7",
+                    }
+                )
             continue
-        if in_fence:
+
+        if action == "table_opener":
+            table_lines.append(idx + 1)
+            if re.search(r'title\s*=\s*["\'][^"\']+\.["\']', stripped, re.IGNORECASE):
+                errors.append(
+                    {
+                        "id": f"err_tab_raw_dot_{idx}",
+                        "line": idx + 1,
+                        "severity": "error",
+                        "category": "tables",
+                        "title": "Точка в названии таблицы",
+                        "message": "По СТО п. 6.2.4 точка в конце названия таблицы не ставится.",
+                        "ruleCode": "STO-6.2.4",
+                    }
+                )
+            continue
+
+        if action != "outside":
             continue
 
         # 1. Headings (STO 4.1.2, 4.1.5, 4.1.7)
@@ -255,12 +456,12 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
                             "ruleCode": "STO-4.1.10",
                         }
                     )
+            continue
 
-    # 3. Figures (STO 6.1.8)
-    for idx, raw_line in enumerate(lines):
-        m = re.match(r"^!\[(.*?)\]\((.+)\)$", raw_line.strip())
-        if m:
-            title = m.group(1).strip()
+        # 3. Figures (STO 6.1.8)
+        fig_m = re.match(r"^!\[(.*?)\]\((.+)\)$", stripped)
+        if fig_m:
+            title = fig_m.group(1).strip()
             if not title:
                 errors.append(
                     {
@@ -291,16 +492,17 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
         if block["type"] == "table":
             t_num = block["table_number"]
             if not block.get("title_explicit", False):
-                errors.append(
-                    {
-                        "id": f"err_tab_title_{t_num}",
-                        "severity": "warning",
-                        "category": "tables",
-                        "title": f"Таблица {t_num} без названия",
-                        "message": f'По СТО п. 6.2.4 над таблицей указывается: "Таблица {t_num} – Название".',
-                        "ruleCode": "STO-6.2.4",
-                    }
-                )
+                issue: dict[str, Any] = {
+                    "id": f"err_tab_title_{t_num}",
+                    "severity": "warning",
+                    "category": "tables",
+                    "title": f"Таблица {t_num} без названия",
+                    "message": f'По СТО п. 6.2.4 над таблицей указывается: "Таблица {t_num} – Название".',
+                    "ruleCode": "STO-6.2.4",
+                }
+                if 1 <= t_num <= len(table_lines):
+                    issue["line"] = table_lines[t_num - 1]
+                errors.append(issue)
         elif block["type"] == "appendix":
             if block["letter"].upper() in FORBIDDEN_RU_LETTERS:
                 errors.append(
@@ -314,44 +516,6 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
                     }
                 )
 
-    # Check raw table lines for literal empty CSV cells
-    in_table = False
-    for idx, raw_line in enumerate(lines):
-        s = raw_line.strip()
-        if s.startswith(":::table"):
-            if any(lines[j].strip() == ":::" for j in range(idx + 1, len(lines))):
-                in_table = True
-            if re.search(r'title=["\'][^"\']+\.["\']', s):
-                errors.append(
-                    {
-                        "id": f"err_tab_raw_dot_{idx}",
-                        "line": idx + 1,
-                        "severity": "error",
-                        "category": "tables",
-                        "title": "Точка в названии таблицы",
-                        "message": "По СТО п. 6.2.4 точка в конце названия таблицы не ставится.",
-                        "ruleCode": "STO-6.2.4",
-                    }
-                )
-            continue
-        if in_table and s == ":::":
-            in_table = False
-            continue
-        if in_table and s:
-            cells = _parse_csv_cells(raw_line)
-            if any(c == "" for c in cells):
-                errors.append(
-                    {
-                        "id": f"err_tab_empty_{idx}",
-                        "line": idx + 1,
-                        "severity": "info",
-                        "category": "tables",
-                        "title": "Пустые ячейки в таблице",
-                        "message": "По СТО п. 6.2.7 пустые ячейки таблицы не допускаются — при отсутствии данных ставится прочерк «-».",
-                        "ruleCode": "STO-6.2.7",
-                    }
-                )
-
     return errors
 
 
@@ -360,17 +524,23 @@ def autofix_markdown(markdown: str) -> tuple[str, int]:
     changes = 0
     lines = markdown.replace("\r\n", "\n").split("\n")
     out: list[str] = []
-    in_fence = False
-    in_table = False
+    state = _FenceState()
 
     for idx, raw_line in enumerate(lines):
         stripped = raw_line.strip()
+        action = state.step(lines, idx, raw_line, stripped)
 
-        if stripped.startswith(":::table"):
-            has_close = any(lines[j].strip() == ":::" for j in range(idx + 1, len(lines)))
-            in_fence = has_close
-            in_table = has_close
-            if 'title="' in raw_line or "title='" in raw_line:
+        if action == "table_row":
+            parts = _parse_csv_cells(raw_line, state.table_delimiter)
+            if any(p == "" for p in parts):
+                fixed_parts = [p if p != "" else "-" for p in parts]
+                raw_line = _format_csv_cells(fixed_parts, state.table_delimiter)
+                changes += 1
+            out.append(raw_line)
+            continue
+
+        if action == "table_opener":
+            if re.search(r"title\s*=", raw_line, re.IGNORECASE):
                 def _strip_dot(m: re.Match[str]) -> str:
                     nonlocal changes
                     t = m.group(1)
@@ -379,33 +549,11 @@ def autofix_markdown(markdown: str) -> tuple[str, int]:
                         return f'title="{t.rstrip(".")}"'
                     return m.group(0)
 
-                raw_line = re.sub(r'title=["\']([^"\']+)["\']', _strip_dot, raw_line)
+                raw_line = re.sub(r'title\s*=\s*["\']([^"\']+)["\']', _strip_dot, raw_line, flags=re.IGNORECASE)
             out.append(raw_line)
             continue
 
-        if stripped == ":::":
-            in_fence = False
-            in_table = False
-            out.append(raw_line)
-            continue
-
-        if stripped.startswith(":::") and not stripped.startswith(":::toc"):
-            in_fence = any(lines[j].strip() == ":::" for j in range(idx + 1, len(lines)))
-            in_table = False
-            out.append(raw_line)
-            continue
-
-        if in_table and stripped:
-            parts = _parse_csv_cells(raw_line)
-            if any(p == "" for p in parts):
-                fixed_parts = [p if p != "" else "-" for p in parts]
-                delimiter = detect_csv_delimiter(raw_line)
-                raw_line = _format_csv_cells(fixed_parts, delimiter)
-                changes += 1
-            out.append(raw_line)
-            continue
-
-        if in_fence:
+        if action != "outside":
             out.append(raw_line)
             continue
 

@@ -77,6 +77,43 @@ class SvgSanitizerTests(unittest.TestCase):
         result = sanitize_svg_bytes(raw.encode("utf-8")).decode("utf-8")
         self.assertIn('aria-label="Схема"', result)
 
+    def test_self_and_mutual_use_cycles_are_rejected(self) -> None:
+        self.assert_rejected(
+            SVG_HEADER + '<defs><g id="a"><use href="#a"/></g></defs><use href="#a"/></svg>'
+        )
+        self.assert_rejected(
+            SVG_HEADER
+            + '<defs><g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g></defs>'
+            + '<use href="#a"/></svg>'
+        )
+        self.assert_rejected(
+            SVG_HEADER + '<defs><g id="orphan"><use href="#orphan"/></g></defs></svg>'
+        )
+
+    def test_exponential_use_expansion_is_rejected(self) -> None:
+        layers = ['<g id="a0"><rect width="1" height="1"/></g>']
+        for i in range(1, 20):
+            prev = f"a{i - 1}"
+            layers.append(f'<g id="a{i}"><use href="#{prev}"/><use href="#{prev}"/></g>')
+        raw = SVG_HEADER + "<defs>" + "".join(layers) + '</defs><use href="#a19"/></svg>'
+        self.assert_rejected(raw)
+
+    def test_non_cyclic_diamond_use_dag_is_allowed(self) -> None:
+        raw = (
+            SVG_HEADER
+            + '<defs><rect id="base" width="2" height="2"/>'
+            + '<g id="left"><use href="#base"/></g>'
+            + '<g id="right"><use href="#base"/></g></defs>'
+            + '<use href="#left"/><use href="#right"/></svg>'
+        )
+        result = sanitize_svg_bytes(raw.encode("utf-8")).decode("utf-8")
+        self.assertIn('id="base"', result)
+
+    def test_newline_split_javascript_in_attribute_is_rejected(self) -> None:
+        self.assert_rejected(
+            SVG_HEADER + '<rect fill="java\nscript:alert(1)" width="1" height="1"/></svg>'
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

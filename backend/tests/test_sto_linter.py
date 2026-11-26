@@ -126,6 +126,67 @@ class AutofixTests(unittest.TestCase):
         fixed, _ = autofix_markdown(":::table [title=\"Т\"]\nA, B\n1, \n:::\n")
         self.assertIn("1, -", fixed)
 
+    def test_multiline_quoted_csv_cell_is_not_flagged_or_rewritten(self) -> None:
+        markdown = (
+            ":::table [title=\"Параметры\"]\n"
+            "Ключ, Описание\n"
+            'A, "Строка 1\n'
+            ', продолжение"\n'
+            "B, Готово\n"
+            ":::\n"
+        )
+        issues = _issues(markdown)
+        self.assertFalse(_has(issues, rule="STO-6.2.7"))
+        fixed, changes = autofix_markdown(markdown)
+        self.assertEqual(changes, 0)
+        self.assertEqual(fixed, markdown)
+
+    def test_semicolon_table_preserves_commas_in_cells_on_autofix(self) -> None:
+        from app.services.sto_parser import parse_markdown_to_sto
+
+        markdown = ':::table [title="Т"]\nНазвание; Примечание\n"a, b"; \n:::\n'
+        fixed, changes = autofix_markdown(markdown)
+        self.assertGreater(changes, 0)
+        self.assertIn("a, b; -", fixed)
+        parsed = parse_markdown_to_sto(fixed)
+        tbl = next(b for b in parsed.blocks if b["type"] == "table")
+        self.assertEqual(tbl["rows"], [["a, b", "-"]])
+
+    def test_unterminated_bib_before_closed_table_does_not_swallow_heading(self) -> None:
+        markdown = (
+            ":::bib\n"
+            "Источник без закрытия\n"
+            "\n"
+            "# Заголовок с точкой.\n"
+            "\n"
+            ":::table [title=\"Т\"]\n"
+            "A, B\n"
+            "1, 2\n"
+            ":::\n"
+        )
+        issues = _issues(markdown)
+        self.assertTrue(_has(issues, severity="error", rule="STO-4.1.5"))
+        fixed, _ = autofix_markdown(markdown)
+        self.assertIn("# Заголовок с точкой\n", fixed)
+
+    def test_unterminated_table_before_heading_keeps_heading_checks(self) -> None:
+        markdown = ":::table [title=\"Т\"]\nA, B\n# РАЗДЕЛ.\n"
+        issues = _issues(markdown)
+        self.assertTrue(_has(issues, severity="error", rule="STO-4.1.5"))
+        fixed, _ = autofix_markdown(markdown)
+        self.assertIn("# РАЗДЕЛ", fixed)
+
+    def test_table_without_title_includes_line_and_comment_title_works(self) -> None:
+        markdown = "\n\n:::table\nA, B\n1, 2\n:::\n"
+        issues = _issues(markdown)
+        no_title = next(i for i in issues if i["id"] == "err_tab_title_1")
+        self.assertEqual(no_title["line"], 3)
+
+        commented = ":::table\n# Подпись комментарием\nA, B\n1, 2\n:::\n"
+        comment_issues = _issues(commented)
+        self.assertFalse(_has(comment_issues, rule="STO-6.2.4"))
+        self.assertFalse(_has(comment_issues, rule="STO-6.2.7"))
+
 
 if __name__ == "__main__":
     unittest.main()

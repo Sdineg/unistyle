@@ -20,7 +20,10 @@ from app.routers.projects import get_owned_project
 from app.schemas import MessageResponse, ProjectAssetOut
 from app.security import get_current_user
 from app.services.docx_builder import convert_docx_bytes_to_pdf_bytes
-from app.services.docx_inspect import estimate_docx_pages as _estimate_docx_pages
+from app.services.docx_inspect import (
+    estimate_docx_pages as _estimate_docx_pages,
+    validate_docx_archive,
+)
 from app.services.html_sanitizer import sanitize_html
 from app.services.image_format import (
     UnsupportedImageFormat,
@@ -85,7 +88,11 @@ async def upload_project_image(
     if is_svg:
         try:
             # Store only the canonical allowlisted document, never the raw upload.
-            content = sanitize_svg_bytes(content, max_bytes=settings.MAX_ASSET_SIZE_BYTES)
+            content = await asyncio.to_thread(
+                sanitize_svg_bytes,
+                content,
+                max_bytes=settings.MAX_ASSET_SIZE_BYTES,
+            )
         except SvgValidationError as exc:
             logger.info("SVG upload rejected: %s", exc)
             raise HTTPException(
@@ -96,7 +103,7 @@ async def upload_project_image(
         # The declared Content-Type is only a hint: the actual bytes are the
         # source of truth for the stored extension and MIME type.
         try:
-            ext, detected_mime = detect_raster_mime(content)
+            ext, detected_mime = await asyncio.to_thread(detect_raster_mime, content)
         except UnsupportedImageFormat:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -118,7 +125,7 @@ async def upload_project_image(
     asset_id = uuid.uuid4()
     rel_path = build_asset_rel_path(current_user.id, project.id, asset_id, ext)
     try:
-        save_bytes(rel_path, content)
+        await asyncio.to_thread(save_bytes, rel_path, content)
     except Exception:
         delete_file_safe(rel_path)
         raise
@@ -184,6 +191,15 @@ async def upload_title_docx(
             detail="Размер файла превышает 15 МБ.",
         )
 
+    try:
+        await asyncio.to_thread(validate_docx_archive, content)
+    except ValueError as exc:
+        logger.info("Uploaded title .docx rejected by archive validator: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Не удалось прочитать .docx файл. Проверьте формат.",
+        )
+
     def _count_pdf_pages(pdf_bytes: bytes) -> int:
         return len(PdfReader(io.BytesIO(pdf_bytes)).pages)
 
@@ -221,9 +237,12 @@ async def upload_title_docx(
             ),
         )
 
+    def _extract_title_preview(docx_bytes: bytes) -> str:
+        html_res = mammoth.convert_to_html(io.BytesIO(docx_bytes))
+        return sanitize_html(html_res.value)
+
     try:
-        html_res = mammoth.convert_to_html(io.BytesIO(content))
-        html_preview = sanitize_html(html_res.value)
+        html_preview = await asyncio.to_thread(_extract_title_preview, content)
     except Exception:
         logger.exception("Failed to read uploaded title .docx with mammoth")
         raise HTTPException(
@@ -244,7 +263,7 @@ async def upload_title_docx(
     asset_id = uuid.uuid4()
     rel_path = build_asset_rel_path(current_user.id, project.id, asset_id, "docx")
     try:
-        save_bytes(rel_path, content)
+        await asyncio.to_thread(save_bytes, rel_path, content)
     except Exception:
         delete_file_safe(rel_path)
         raise

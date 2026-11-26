@@ -165,7 +165,8 @@ def _is_allowed_namespace(namespace: str) -> bool:
 
 def _validate_attribute_value(element_name: str, attribute_name: str, value: str) -> None:
     lowered = value.lower()
-    if any(part in lowered for part in _FORBIDDEN_VALUE_PARTS):
+    compact = lowered.replace("\t", "").replace("\n", "").replace("\r", "")
+    if any(part in lowered or part in compact for part in _FORBIDDEN_VALUE_PARTS):
         raise SvgValidationError(f"unsafe attribute value in {attribute_name}")
     if any(ord(char) < 0x20 and char not in "\t\n\r" for char in value):
         raise SvgValidationError(f"control character in {attribute_name}")
@@ -212,16 +213,80 @@ def _validate_element(element: StdlibElementTree.Element) -> None:
         _validate_attribute_value(local_name, reported_name, value)
 
 
+def _iter_expansion_targets(
+    element: StdlibElementTree.Element,
+    id_map: dict[str, StdlibElementTree.Element],
+) -> list[StdlibElementTree.Element]:
+    targets = [child for child in element if isinstance(child.tag, str)]
+    if _split_name(element.tag)[1] == "use":
+        for attr_name in ("href", f"{{{XLINK_NAMESPACE}}}href"):
+            raw = element.attrib.get(attr_name)
+            if isinstance(raw, str):
+                ref = raw.strip()
+                if ref.startswith("#"):
+                    target = id_map.get(ref[1:])
+                    if target is not None:
+                        targets.append(target)
+    return targets
+
+
+def _validate_use_expansion(
+    root: StdlibElementTree.Element,
+    id_map: dict[str, StdlibElementTree.Element],
+    *,
+    max_expanded_instances: int,
+) -> None:
+    """Reject cyclic ``<use>`` graphs and exponential SVG billion-laughs expansion."""
+
+    if not id_map:
+        return
+
+    state: dict[int, int] = {}  # 1 = active DFS path, 2 = completed
+    counts: dict[int, int] = {}
+    stack: list[tuple[StdlibElementTree.Element, bool]] = [(root, False)]
+
+    while stack:
+        element, post = stack.pop()
+        eid = id(element)
+        if post:
+            total = 1
+            for nxt in _iter_expansion_targets(element, id_map):
+                total += counts[id(nxt)]
+                if total > max_expanded_instances:
+                    raise SvgValidationError("excessive <use> expansion")
+            counts[eid] = total
+            state[eid] = 2
+            continue
+
+        cur_state = state.get(eid, 0)
+        if cur_state == 2:
+            continue
+        if cur_state == 1:
+            raise SvgValidationError("cyclic <use> reference")
+
+        state[eid] = 1
+        stack.append((element, True))
+        for nxt in _iter_expansion_targets(element, id_map):
+            nid = id(nxt)
+            nxt_state = state.get(nid, 0)
+            if nxt_state == 1:
+                raise SvgValidationError("cyclic <use> reference")
+            if nxt_state == 0:
+                stack.append((nxt, False))
+
+
 def _validate_tree(
     root: StdlibElementTree.Element,
     *,
     max_elements: int,
     max_depth: int,
+    max_expanded_instances: int,
 ) -> None:
     root_namespace, root_name = _split_name(root.tag)
     if root_name != "svg" or not _is_allowed_namespace(root_namespace):
         raise SvgValidationError("root element must be <svg>")
 
+    id_map: dict[str, StdlibElementTree.Element] = {}
     stack: list[tuple[StdlibElementTree.Element, int]] = [(root, 1)]
     seen = 0
     while stack:
@@ -232,9 +297,14 @@ def _validate_tree(
         if depth > max_depth:
             raise SvgValidationError("element nesting is too deep")
         _validate_element(element)
+        raw_id = element.attrib.get("id")
+        if isinstance(raw_id, str) and raw_id.strip():
+            id_map.setdefault(raw_id.strip(), element)
         for child in element:
             if isinstance(child.tag, str):
                 stack.append((child, depth + 1))
+
+    _validate_use_expansion(root, id_map, max_expanded_instances=max_expanded_instances)
 
 
 def sanitize_svg_bytes(
@@ -243,6 +313,7 @@ def sanitize_svg_bytes(
     max_bytes: int | None = None,
     max_elements: int = 20_000,
     max_depth: int = 64,
+    max_expanded_instances: int | None = None,
 ) -> bytes:
     """Validate an SVG document and return a canonical sanitized byte string."""
 
@@ -261,7 +332,17 @@ def sanitize_svg_bytes(
     except (DefusedXmlException, SafeElementTree.ParseError, ValueError, LookupError) as exc:
         raise SvgValidationError("malformed or unsafe SVG XML") from exc
 
-    _validate_tree(root, max_elements=max_elements, max_depth=max_depth)
+    effective_max_expanded = (
+        max_expanded_instances
+        if max_expanded_instances is not None
+        else max(25_000, max_elements * 2)
+    )
+    _validate_tree(
+        root,
+        max_elements=max_elements,
+        max_depth=max_depth,
+        max_expanded_instances=effective_max_expanded,
+    )
 
     StdlibElementTree.register_namespace("", SVG_NAMESPACE)
     StdlibElementTree.register_namespace("xlink", XLINK_NAMESPACE)
