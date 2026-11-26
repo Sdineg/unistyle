@@ -18,12 +18,19 @@ import { saveAs } from 'file-saver';
 import { computeHeadingPageMap, ParseResult } from './parser';
 import { TitlePageConfig, DocumentSettings } from '../types/document';
 import { formatStoBibRecord } from './bibEngine';
+import { formatTableCaption } from './tableCaption';
 
 interface PreparedDocxImage {
   data: Uint8Array;
   type: 'png' | 'jpg';
   width: number;
   height: number;
+}
+
+function safeText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (value == null) return '';
+  return String(value);
 }
 
 function formatLatexFallback(latex: string): string {
@@ -58,27 +65,131 @@ function formatLatexFallback(latex: string): string {
   return out.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)').replace(/\\sqrt\{([^{}]+)\}/g, '√($1)');
 }
 
-async function prepareImageForDocx(dataUrl: string): Promise<PreparedDocxImage | null> {
-  const match = dataUrl.trim().match(/^data:image\/([^;]+);base64,(.+)$/i);
-  if (!match) return null;
-  const subtype = match[1].toLowerCase();
-  if (subtype.includes('svg')) return null;
-
-  let rawBytes: Uint8Array;
+function base64ToBytes(base64: string): Uint8Array | null {
   try {
-    const binaryString = atob(match[2]);
-    rawBytes = new Uint8Array(binaryString.length);
+    const binaryString = atob(base64);
+    const bytes = new Uint8Array(binaryString.length);
     for (let i = 0; i < binaryString.length; i++) {
-      rawBytes[i] = binaryString.charCodeAt(i);
+      bytes[i] = binaryString.charCodeAt(i);
     }
+    return bytes;
   } catch {
     return null;
   }
+}
 
-  const baseType: 'png' | 'jpg' | 'webp' =
-    subtype === 'webp' ? 'webp' : subtype === 'jpeg' || subtype === 'jpg' ? 'jpg' : 'png';
+function decodeUtf8SvgPayload(payload: string): string | null {
+  try {
+    return decodeURIComponent(payload);
+  } catch {
+    // Some producers leave `%` unescaped in SVG text; fall back to the raw payload.
+    return payload || null;
+  }
+}
 
-  if (typeof Image === 'undefined' || typeof document === 'undefined' || typeof URL.createObjectURL === 'undefined') {
+function loadImageElement(src: string): Promise<HTMLImageElement> {
+  return new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Image decode failed'));
+    el.src = src;
+  });
+}
+
+async function rasterizeSvgToPng(svgText: string): Promise<PreparedDocxImage | null> {
+  if (
+    typeof Image === 'undefined' ||
+    typeof document === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return null;
+  }
+
+  const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
+  const objUrl = URL.createObjectURL(blob);
+  try {
+    const img = await loadImageElement(objUrl);
+    const natW = Math.max(1, img.naturalWidth || 450);
+    const natH = Math.max(1, img.naturalHeight || 260);
+    const scale = Math.min(1, 480 / natW, 300 / natH);
+    const width = Math.max(24, Math.round(natW * scale));
+    const height = Math.max(24, Math.round(natH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = natW;
+    canvas.height = natH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, natW, natH);
+
+    const pngBlob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/png')
+    );
+    if (!pngBlob) return null;
+
+    return {
+      data: new Uint8Array(await pngBlob.arrayBuffer()),
+      type: 'png',
+      width,
+      height,
+    };
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(objUrl);
+  }
+}
+
+async function prepareImageForDocx(dataUrl: string): Promise<PreparedDocxImage | null> {
+  // Matches both `data:image/png;base64,...` and `data:image/svg+xml;utf8,...`
+  // (including `;charset=utf-8,` payloads).
+  const match = dataUrl.trim().match(/^data:image\/([^;,]+)((?:;[^,]*)*),(.*)$/is);
+  if (!match) return null;
+
+  const subtype = match[1].toLowerCase();
+  const params = match[2] || '';
+  const payload = match[3] || '';
+  const isBase64 = /;\s*base64\b/i.test(params);
+
+  if (subtype.includes('svg')) {
+    let svgText: string | null = null;
+    if (isBase64) {
+      const bytes = base64ToBytes(payload);
+      if (!bytes) return null;
+      try {
+        svgText = new TextDecoder().decode(bytes);
+      } catch {
+        svgText = null;
+      }
+    } else {
+      svgText = decodeUtf8SvgPayload(payload);
+    }
+    if (!svgText || !svgText.trim()) return null;
+    return rasterizeSvgToPng(svgText);
+  }
+
+  if (!isBase64) return null;
+
+  const baseType: 'png' | 'jpg' | 'webp' | null =
+    subtype === 'webp'
+      ? 'webp'
+      : subtype === 'jpeg' || subtype === 'jpg'
+      ? 'jpg'
+      : subtype === 'png'
+      ? 'png'
+      : null;
+  if (!baseType) return null;
+
+  const rawBytes = base64ToBytes(payload);
+  if (!rawBytes) return null;
+
+  if (
+    typeof Image === 'undefined' ||
+    typeof document === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
     if (baseType === 'webp') return null;
     return { data: rawBytes, type: baseType, width: 450, height: 260 };
   }
@@ -86,12 +197,7 @@ async function prepareImageForDocx(dataUrl: string): Promise<PreparedDocxImage |
   const mime = baseType === 'jpg' ? 'image/jpeg' : baseType === 'webp' ? 'image/webp' : 'image/png';
   const objUrl = URL.createObjectURL(new Blob([rawBytes as unknown as BlobPart], { type: mime }));
   try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Image decode failed'));
-      el.src = objUrl;
-    });
+    const img = await loadImageElement(objUrl);
 
     const natW = Math.max(1, img.naturalWidth || 450);
     const natH = Math.max(1, img.naturalHeight || 260);
@@ -105,7 +211,7 @@ async function prepareImageForDocx(dataUrl: string): Promise<PreparedDocxImage |
       canvas.height = natH;
       const ctx = canvas.getContext('2d');
       if (!ctx) return null;
-      ctx.drawImage(img, 0, 0);
+      ctx.drawImage(img, 0, 0, natW, natH);
       const pngBlob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'));
       if (!pngBlob) return null;
       const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
@@ -149,7 +255,7 @@ export async function generateDocxDocument(
         spacing: { after: 80, line: 276 },
         children: [
           new TextRun({
-            text: titleConfig.ministry,
+            text: safeText(titleConfig.ministry),
             font: settings.fontFamily,
             size: 22, // 11pt
           }),
@@ -158,7 +264,7 @@ export async function generateDocxDocument(
       new Paragraph({
         alignment: AlignmentType.CENTER,
         spacing: { after: 140, line: 276 },
-        children: titleConfig.university.split('\n').map(
+        children: safeText(titleConfig.university).split('\n').map(
           (uLine, uIdx) =>
             new TextRun({
               text: uLine,
@@ -168,14 +274,14 @@ export async function generateDocxDocument(
             })
         ),
       }),
-      ...(titleConfig.institute
+      ...(safeText(titleConfig.institute)
         ? [
             new Paragraph({
               alignment: AlignmentType.CENTER,
               spacing: { after: 40, line: 276 },
               children: [
                 new TextRun({
-                  text: titleConfig.institute,
+                  text: safeText(titleConfig.institute),
                   font: settings.fontFamily,
                   size: 24,
                 }),
@@ -183,14 +289,14 @@ export async function generateDocxDocument(
             }),
           ]
         : []),
-      ...(titleConfig.faculty
+      ...(safeText(titleConfig.faculty)
         ? [
             new Paragraph({
               alignment: AlignmentType.CENTER,
               spacing: { after: 40, line: 276 },
               children: [
                 new TextRun({
-                  text: titleConfig.faculty,
+                  text: safeText(titleConfig.faculty),
                   font: settings.fontFamily,
                   size: 24,
                 }),
@@ -198,14 +304,14 @@ export async function generateDocxDocument(
             }),
           ]
         : []),
-      ...(titleConfig.department
+      ...(safeText(titleConfig.department)
         ? [
             new Paragraph({
               alignment: AlignmentType.CENTER,
               spacing: { after: 120, line: 276 },
               children: [
                 new TextRun({
-                  text: titleConfig.department,
+                  text: safeText(titleConfig.department),
                   font: settings.fontFamily,
                   size: 24,
                 }),
@@ -219,7 +325,7 @@ export async function generateDocxDocument(
         spacing: { after: 240 },
         children: [
           new TextRun({
-            text: titleConfig.workType.toUpperCase(),
+            text: safeText(titleConfig.workType).toUpperCase(),
             font: settings.fontFamily,
             size: baseFontSizeHalfPoints,
           }),
@@ -230,7 +336,7 @@ export async function generateDocxDocument(
         spacing: { after: 240 },
         children: [
           new TextRun({
-            text: `«${titleConfig.topic}»`,
+            text: `«${safeText(titleConfig.topic)}»`,
             font: settings.fontFamily,
             size: baseFontSizeHalfPoints,
             bold: true,
@@ -239,7 +345,11 @@ export async function generateDocxDocument(
       }),
     ];
 
-    for (const sub of [titleConfig.direction, titleConfig.educationLevel, titleConfig.profile]) {
+    for (const sub of [
+      safeText(titleConfig.direction),
+      safeText(titleConfig.educationLevel),
+      safeText(titleConfig.profile),
+    ]) {
       if (sub && sub.trim()) {
         titlePageChildren.push(
           new Paragraph({
@@ -261,19 +371,33 @@ export async function generateDocxDocument(
 
     const sigPairs: [string, string][] = [
       [
-        `Студент${titleConfig.studentGroup ? ' гр. ' + titleConfig.studentGroup : ''} _______________________`,
-        titleConfig.studentName,
+        `Студент${
+          safeText(titleConfig.studentGroup)
+            ? ' гр. ' + safeText(titleConfig.studentGroup)
+            : ''
+        } _______________________`,
+        safeText(titleConfig.studentName),
       ],
       [
-        `Руководитель${titleConfig.supervisorTitle ? ' (' + titleConfig.supervisorTitle + ')' : ''} ______________`,
-        titleConfig.supervisorName,
+        `Руководитель${
+          safeText(titleConfig.supervisorTitle)
+            ? ' (' + safeText(titleConfig.supervisorTitle) + ')'
+            : ''
+        } ______________`,
+        safeText(titleConfig.supervisorName),
       ],
     ];
-    if (titleConfig.consultantName) {
-      sigPairs.push(['Консультант (при наличии) __________________', titleConfig.consultantName]);
+    if (safeText(titleConfig.consultantName)) {
+      sigPairs.push([
+        'Консультант (при наличии) __________________',
+        safeText(titleConfig.consultantName),
+      ]);
     }
-    if (titleConfig.normocontrolName) {
-      sigPairs.push(['Нормоконтролер (при наличии) _____________', titleConfig.normocontrolName]);
+    if (safeText(titleConfig.normocontrolName)) {
+      sigPairs.push([
+        'Нормоконтролер (при наличии) _____________',
+        safeText(titleConfig.normocontrolName),
+      ]);
     }
 
     const noBorder = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' };
@@ -315,7 +439,7 @@ export async function generateDocxDocument(
         alignment: AlignmentType.CENTER,
         children: [
           new TextRun({
-            text: `${titleConfig.city} ${titleConfig.year}`,
+            text: `${safeText(titleConfig.city)} ${safeText(titleConfig.year)}`,
             font: settings.fontFamily,
             size: 24,
           }),
@@ -531,7 +655,7 @@ export async function generateDocxDocument(
             spacing: { before: 200, after: 100, line: lineSpacing },
             children: [
               new TextRun({
-                text: `Таблица ${block.tableNumber} – ${block.title}`,
+                text: formatTableCaption(block),
                 font: settings.fontFamily,
                 size: baseFontSizeHalfPoints,
               }),
@@ -725,23 +849,25 @@ export async function generateDocxDocument(
       }
 
       case 'bibliography': {
-        const shouldBreak = !isFirstContentBlock;
+        const shouldBreak = !isFirstContentBlock && !block.headingAlreadyRendered;
         isFirstContentBlock = false;
-        mainChildren.push(
-          new Paragraph({
-            alignment: AlignmentType.CENTER,
-            pageBreakBefore: shouldBreak,
-            spacing: { before: 0, after: 240, line: lineSpacing },
-            children: [
-              new TextRun({
-                text: 'СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ',
-                font: settings.fontFamily,
-                size: baseFontSizeHalfPoints,
-                bold: true,
-              }),
-            ],
-          })
-        );
+        if (!block.headingAlreadyRendered) {
+          mainChildren.push(
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              pageBreakBefore: shouldBreak,
+              spacing: { before: 0, after: 240, line: lineSpacing },
+              children: [
+                new TextRun({
+                  text: 'СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ',
+                  font: settings.fontFamily,
+                  size: baseFontSizeHalfPoints,
+                  bold: true,
+                }),
+              ],
+            })
+          );
+        }
 
         block.sources.forEach((source, idx) => {
           const bibText = formatStoBibRecord(source);
