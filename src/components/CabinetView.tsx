@@ -7,7 +7,9 @@ import {
 } from '../types/document';
 import {
   apiAdminStats,
+  apiAdminUpdateUser,
   apiAdminUsers,
+  apiChangePassword,
   apiCreateProject,
   apiDeleteGeneratedFile,
   apiDeleteProject,
@@ -75,9 +77,16 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
   const [profileDept, setProfileDept] = useState(user?.department || '');
   const [savingProfile, setSavingProfile] = useState(false);
 
+  // Password change state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [changingPassword, setChangingPassword] = useState(false);
+
   // Admin state
   const [adminStats, setAdminStats] = useState<AdminStats | null>(null);
   const [adminUsers, setAdminUsers] = useState<UserProfile[]>([]);
+  const [updatingUserId, setUpdatingUserId] = useState<string | null>(null);
 
   useEffect(() => {
     if (user) {
@@ -203,6 +212,53 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
       onNotify(err.message || 'Ошибка сохранения профиля', 'error');
     } finally {
       setSavingProfile(false);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentPassword) {
+      onNotify('Введите текущий пароль', 'error');
+      return;
+    }
+    if (newPassword.length < 6) {
+      onNotify('Новый пароль должен содержать минимум 6 символов', 'error');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      onNotify('Новый пароль и его повтор не совпадают', 'error');
+      return;
+    }
+
+    setChangingPassword(true);
+    try {
+      await apiChangePassword(currentPassword, newPassword);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      await onLogout();
+      onNotify('Пароль изменён. Войдите заново.', 'success');
+    } catch (err: any) {
+      onNotify(err.message || 'Не удалось изменить пароль', 'error');
+    } finally {
+      setChangingPassword(false);
+    }
+  };
+
+  const handleAdminUpdateUser = async (
+    target: UserProfile,
+    patch: { is_active?: boolean; role_code?: string }
+  ) => {
+    if (!user || target.id === user.id) return;
+    setUpdatingUserId(target.id);
+    try {
+      const updated = await apiAdminUpdateUser(target.id, patch);
+      setAdminUsers((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      onNotify('Учётная запись обновлена', 'success');
+    } catch (err: any) {
+      onNotify(err.message || 'Не удалось обновить пользователя', 'error');
+    } finally {
+      setUpdatingUserId(null);
     }
   };
 
@@ -549,9 +605,10 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
 
         {/* Tab 3: Profile */}
         {tab === 'profile' && (
+          <div className="max-w-2xl space-y-4">
           <form
             onSubmit={handleSaveProfile}
-            className="bg-surface border border-line rounded-2xl p-6 shadow-card max-w-2xl space-y-4"
+            className="bg-surface border border-line rounded-2xl p-6 shadow-card space-y-4"
           >
             <div>
               <h3 className="text-sm font-bold text-ink">Академический профиль студента</h3>
@@ -616,11 +673,82 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
             <button
               type="submit"
               disabled={savingProfile}
-              className="px-5 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+              className="px-5 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
             >
-              <Check className="w-4 h-4" /> Сохранить профиль
+              {savingProfile ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Check className="w-4 h-4" />
+              )}
+              Сохранить профиль
             </button>
           </form>
+
+          <form
+            onSubmit={handleChangePassword}
+            className="bg-surface border border-line rounded-2xl p-6 shadow-card space-y-4"
+          >
+            <div>
+              <h3 className="text-sm font-bold text-ink">Смена пароля</h3>
+              <p className="text-xs text-muted mt-0.5">
+                Используйте не менее 6 символов. После смены пароля потребуется войти заново;
+                остальные сессии также будут завершены.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-ink mb-1">Текущий пароль</label>
+              <input
+                type="password"
+                required
+                autoComplete="current-password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                className="w-full px-3 py-2 bg-canvas border border-line rounded-xl text-sm text-ink"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-ink mb-1">Новый пароль</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="w-full px-3 py-2 bg-canvas border border-line rounded-xl text-sm text-ink"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-ink mb-1">Повторите новый пароль</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  className="w-full px-3 py-2 bg-canvas border border-line rounded-xl text-sm text-ink"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={changingPassword}
+              className="px-5 py-2 bg-ink hover:bg-ink/90 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+            >
+              {changingPassword ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Check className="w-4 h-4" />
+              )}
+              Изменить пароль
+            </button>
+          </form>
+          </div>
         )}
 
         {/* Tab 4: Admin */}
@@ -650,19 +778,82 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
                 Зарегистрированные аккаунты (RBAC)
               </div>
               <div className="divide-y divide-line">
-                {adminUsers.map((u) => (
-                  <div key={u.id} className="px-6 py-3 flex items-center justify-between text-xs">
-                    <div>
-                      <div className="font-bold text-ink">{u.full_name}</div>
-                      <div className="text-muted">
-                        {u.email} {u.student_group ? `• гр. ${u.student_group}` : ''}
+                {adminUsers.map((u) => {
+                  const isSelf = user?.id === u.id;
+                  const isUpdating = updatingUserId === u.id;
+                  return (
+                    <div
+                      key={u.id}
+                      className="px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-ink flex items-center gap-2 flex-wrap">
+                          <span className="truncate">{u.full_name}</span>
+                          {isSelf && (
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 border border-brand-200">
+                              это вы
+                            </span>
+                          )}
+                          <span
+                            className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                              u.is_active
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-rose-50 text-rose-700 border-rose-200'
+                            }`}
+                          >
+                            {u.is_active ? 'активен' : 'заблокирован'}
+                          </span>
+                        </div>
+                        <div className="text-muted mt-0.5 truncate">
+                          {u.email} {u.student_group ? `• гр. ${u.student_group}` : ''}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <select
+                          value={u.role.code}
+                          onChange={(e) =>
+                            handleAdminUpdateUser(u, { role_code: e.target.value })
+                          }
+                          disabled={isSelf || isUpdating}
+                          title={
+                            isSelf
+                              ? 'Нельзя изменять собственную учётную запись'
+                              : 'Изменить роль пользователя'
+                          }
+                          className="px-2.5 py-1.5 bg-surface border border-line rounded-xl text-xs font-semibold text-ink disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          <option value="student">student</option>
+                          <option value="admin">admin</option>
+                          {u.role.code !== 'student' && u.role.code !== 'admin' && (
+                            <option value={u.role.code}>{u.role.code}</option>
+                          )}
+                        </select>
+
+                        <button
+                          type="button"
+                          onClick={() => handleAdminUpdateUser(u, { is_active: !u.is_active })}
+                          disabled={isSelf || isUpdating}
+                          title={
+                            isSelf
+                              ? 'Нельзя изменять собственную учётную запись'
+                              : u.is_active
+                              ? 'Заблокировать пользователя'
+                              : 'Разблокировать пользователя'
+                          }
+                          className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed ${
+                            u.is_active
+                              ? 'bg-surface text-rose-700 border-rose-200 hover:bg-rose-50'
+                              : 'bg-surface text-emerald-700 border-emerald-200 hover:bg-emerald-50'
+                          }`}
+                        >
+                          {isUpdating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          {u.is_active ? 'Заблокировать' : 'Разблокировать'}
+                        </button>
                       </div>
                     </div>
-                    <span className="px-2.5 py-0.5 rounded-full bg-subtle border border-line font-semibold text-ink">
-                      {u.role.code}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>

@@ -12,12 +12,16 @@ interface FilePreviewModalProps {
 export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({ file, onClose }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [textPreview, setTextPreview] = useState<FileTextPreview | null>(null);
 
   useEffect(() => {
     let active = true;
     let createdUrl: string | null = null;
+
+    setDownloadError(null);
 
     if (!file) {
       setPdfUrl(null);
@@ -58,8 +62,18 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({ file, onClos
   }, [file]);
 
   const handleDownload = async () => {
-    if (!file) return;
-    await apiDownloadGeneratedFile(file.id, file.file_name);
+    if (!file || downloading) return;
+    setDownloadError(null);
+    setDownloading(true);
+    try {
+      await apiDownloadGeneratedFile(file.id, file.file_name);
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error && err.message ? err.message : 'Не удалось скачать файл'
+      );
+    } finally {
+      setDownloading(false);
+    }
   };
 
   return (
@@ -84,11 +98,24 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({ file, onClos
           <button
             type="button"
             onClick={handleDownload}
-            className="px-3.5 py-1.5 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
+            disabled={downloading}
+            className="px-3.5 py-1.5 bg-brand-600 hover:bg-brand-700 disabled:bg-brand-300 disabled:cursor-wait text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
           >
-            <Download className="w-3.5 h-3.5" /> Скачать файл
+            {downloading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            {downloading ? 'Скачивание...' : 'Скачать файл'}
           </button>
         </div>
+
+        {downloadError && (
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{downloadError}</span>
+          </div>
+        )}
 
         {loading && (
           <div className="h-[60vh] flex flex-col items-center justify-center text-muted gap-2">

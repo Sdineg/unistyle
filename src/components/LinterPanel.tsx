@@ -8,6 +8,7 @@ interface LinterPanelProps {
   onClose: () => void;
   onAutoFix: () => void;
   onSelectLine?: (line: number) => void;
+  source?: 'server' | 'local';
 }
 
 export const LinterPanel: React.FC<LinterPanelProps> = ({
@@ -16,6 +17,7 @@ export const LinterPanel: React.FC<LinterPanelProps> = ({
   onClose,
   onAutoFix,
   onSelectLine,
+  source,
 }) => {
   if (!isOpen) return null;
 
@@ -40,6 +42,25 @@ export const LinterPanel: React.FC<LinterPanelProps> = ({
                 <>
                   <span>•</span>
                   <span>{infoCount} реком.</span>
+                </>
+              )}
+              {source && (
+                <>
+                  <span>•</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-mono text-[10px] border ${
+                      source === 'server'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-subtle text-muted border-line'
+                    }`}
+                    title={
+                      source === 'server'
+                        ? 'Проверка выполнена на сервере'
+                        : 'Проверка выполнена локально в браузере'
+                    }
+                  >
+                    {source === 'server' ? 'сервер' : 'локально'}
+                  </span>
                 </>
               )}
             </div>

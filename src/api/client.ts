@@ -18,6 +18,27 @@ const API_BASE = '/api/v1';
 const ACCESS_KEY = 'sniudoc_access_token';
 const REFRESH_KEY = 'sniudoc_refresh_token';
 
+/** Dispatched when a session cannot be refreshed and tokens were cleared. */
+export const AUTH_EXPIRED_EVENT = 'sniudoc:auth-expired';
+
+// Entry points where a 401 means "wrong credentials", not "session expired".
+const AUTH_ENTRY_PATHS = ['/auth/login', '/auth/register', '/auth/token'];
+
+function isAuthEntryPath(path: string): boolean {
+  const cleanPath = path.split('?')[0];
+  return AUTH_ENTRY_PATHS.includes(cleanPath);
+}
+
+export class ApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
 export function getAccessToken(): string | null {
   return localStorage.getItem(ACCESS_KEY);
 }
@@ -36,6 +57,17 @@ export function clearTokens(): void {
   localStorage.removeItem(REFRESH_KEY);
 }
 
+/**
+ * Clear an unrecoverable session and let the UI react (AuthContext resets the user).
+ * Must never be called for bad login/register credentials.
+ */
+function notifyAuthExpired(): void {
+  clearTokens();
+  if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT));
+  }
+}
+
 let refreshPromise: Promise<string | null> | null = null;
 
 async function refreshAccessToken(): Promise<string | null> {
@@ -51,13 +83,18 @@ async function refreshAccessToken(): Promise<string | null> {
         body: JSON.stringify({ refresh_token: refresh }),
       });
       if (!resp.ok) {
-        clearTokens();
+        // Only an authentication/validation failure means the refresh token is dead.
+        // 5xx/429 are transient: keep tokens so the client can retry later.
+        if (resp.status === 400 || resp.status === 401 || resp.status === 403) {
+          notifyAuthExpired();
+        }
         return null;
       }
       const data: TokenPairResponse = await resp.json();
       storeTokens(data.access_token, data.refresh_token);
       return data.access_token;
     } catch {
+      // Network failure/offline: keep tokens so a transient outage does not log the user out.
       return null;
     } finally {
       refreshPromise = null;
@@ -76,12 +113,23 @@ async function apiFetch(path: string, init: RequestInit = {}, retry = true): Pro
 
   const resp = await fetch(`${API_BASE}${path}`, { ...init, headers });
 
-  if (resp.status === 401 && retry && getRefreshToken()) {
-    const newAccess = await refreshAccessToken();
-    if (newAccess) {
-      const retryHeaders = new Headers(init.headers || {});
-      retryHeaders.set('Authorization', `Bearer ${newAccess}`);
-      return fetch(`${API_BASE}${path}`, { ...init, headers: retryHeaders });
+  // Login/register failures are credential errors, not expired sessions.
+  if (resp.status === 401 && !isAuthEntryPath(path)) {
+    if (retry && getRefreshToken()) {
+      const newAccess = await refreshAccessToken();
+      if (newAccess) {
+        const retryHeaders = new Headers(init.headers || {});
+        retryHeaders.set('Authorization', `Bearer ${newAccess}`);
+        const retried = await fetch(`${API_BASE}${path}`, { ...init, headers: retryHeaders });
+        // Refresh succeeded but the resource still rejects the token.
+        if (retried.status === 401) notifyAuthExpired();
+        return retried;
+      }
+      // refreshAccessToken() cleared tokens/dispatched only for an invalid refresh token;
+      // transient 5xx/429 responses keep the session for a later retry.
+    } else {
+      // Protected request without a refresh token: the session is gone.
+      notifyAuthExpired();
     }
   }
 
@@ -102,7 +150,7 @@ async function parseErrorDetail(resp: Response): Promise<string> {
 async function apiJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   const resp = await apiFetch(path, init);
   if (!resp.ok) {
-    throw new Error(await parseErrorDetail(resp));
+    throw new ApiError(await parseErrorDetail(resp), resp.status);
   }
   return resp.json() as Promise<T>;
 }
@@ -170,6 +218,23 @@ export async function apiUpdateMe(payload: {
   });
 }
 
+export async function apiChangePassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<void> {
+  const resp = await apiFetch('/auth/change-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      current_password: currentPassword,
+      new_password: newPassword,
+    }),
+  });
+  if (!resp.ok) {
+    throw new ApiError(await parseErrorDetail(resp), resp.status);
+  }
+}
+
 // ---------- Projects API ----------
 
 export async function apiListProjects(search?: string): Promise<ProjectSummary[]> {
@@ -208,25 +273,62 @@ export async function apiGetProject(projectId: string): Promise<ProjectDetail> {
   return apiJson<ProjectDetail>(`/projects/${projectId}`);
 }
 
-export async function apiUpdateProject(
-  projectId: string,
-  payload: {
-    title?: string;
-    work_type?: string;
-    markdown_content?: string;
-    title_page_config?: TitlePageConfig;
-    use_uploaded_title?: boolean;
-  }
-): Promise<ProjectDetail> {
-  const body: any = { ...payload };
+export interface ProjectUpdatePayload {
+  title?: string;
+  work_type?: string;
+  markdown_content?: string;
+  title_page_config?: TitlePageConfig;
+  use_uploaded_title?: boolean;
+  expected_updated_at?: string;
+}
+
+function prepareProjectUpdateBody(payload: ProjectUpdatePayload): ProjectUpdatePayload {
+  const body: ProjectUpdatePayload = { ...payload };
   if (body.title_page_config) {
     body.title_page_config = { ...body.title_page_config, uploadedDocxData: undefined };
   }
+  return body;
+}
+
+export async function apiUpdateProject(
+  projectId: string,
+  payload: ProjectUpdatePayload
+): Promise<ProjectDetail> {
   return apiJson<ProjectDetail>(`/projects/${projectId}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify(prepareProjectUpdateBody(payload)),
   });
+}
+
+/**
+ * Best-effort save on page unload. Uses `fetch(..., { keepalive: true })` with the
+ * current access token directly (no refresh round-trip), so tab closing does not
+ * lose the latest edits. Browsers cap keepalive payloads (~64 KB), hence best effort.
+ * Returns the refreshed project detail when the browser still delivers the response.
+ */
+export async function apiUpdateProjectKeepalive(
+  projectId: string,
+  payload: ProjectUpdatePayload
+): Promise<ProjectDetail | null> {
+  const token = getAccessToken();
+  if (!token) return null;
+  try {
+    const resp = await fetch(`${API_BASE}/projects/${projectId}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(prepareProjectUpdateBody(payload)),
+      keepalive: true,
+    });
+    if (!resp.ok) return null;
+    return (await resp.json()) as ProjectDetail;
+  } catch {
+    // Best effort only: the page may already be unloading.
+    return null;
+  }
 }
 
 export async function apiDeleteProject(projectId: string): Promise<void> {
@@ -276,6 +378,16 @@ export async function apiFetchAssetBlobUrl(assetId: string): Promise<string> {
 
 export async function apiLintDocument(markdown: string): Promise<{ issues: LintMessage[] }> {
   return apiJson<{ issues: LintMessage[] }>('/documents/lint', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ markdown }),
+  });
+}
+
+export async function apiAutofixDocument(
+  markdown: string
+): Promise<{ new_markdown: string; changes_count: number }> {
+  return apiJson<{ new_markdown: string; changes_count: number }>('/documents/autofix', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ markdown }),
@@ -370,4 +482,15 @@ export async function apiAdminStats(): Promise<AdminStats> {
 
 export async function apiAdminUsers(): Promise<UserProfile[]> {
   return apiJson<UserProfile[]>('/admin/users');
+}
+
+export async function apiAdminUpdateUser(
+  userId: string,
+  payload: { is_active?: boolean; role_code?: string }
+): Promise<UserProfile> {
+  return apiJson<UserProfile>(`/admin/users/${userId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
 }

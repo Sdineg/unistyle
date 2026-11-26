@@ -167,6 +167,26 @@ export const Header: React.FC<HeaderProps> = ({
 
             <button
               type="button"
+              onClick={onOpenLinter}
+              title="Открыть валидатор СТО СГАУ"
+              className={`xl:hidden relative p-2 rounded-xl border transition-colors ${
+                errorCount > 0
+                  ? 'text-rose-700 bg-rose-50 hover:bg-rose-100 border-rose-200'
+                  : warnCount > 0
+                  ? 'text-amber-800 bg-amber-50 hover:bg-amber-100 border-amber-200'
+                  : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border-emerald-200'
+              }`}
+            >
+              <AlertCircle className="w-4 h-4" />
+              {errorCount + warnCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-0.5 rounded-full bg-ink text-white text-[9px] font-bold leading-[15px] text-center">
+                  {errorCount + warnCount > 99 ? '99+' : errorCount + warnCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={onAutoFix}
               title="Автоматически исправить списки, регистр и точки"
               className="px-2.5 py-1.5 bg-surface hover:bg-subtle text-ink rounded-xl text-xs font-semibold flex items-center gap-1.5 border border-line transition-colors"
