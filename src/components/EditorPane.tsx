@@ -12,12 +12,18 @@ import {
   Sigma,
   BookMarked,
   Bookmark,
+  Undo2,
+  Redo2,
 } from 'lucide-react';
 import { ContextHints } from './ContextHints';
 
 interface EditorPaneProps {
   value: string;
-  onChange: (val: string) => void;
+  onChange: (val: string, options?: { coalesce?: boolean }) => void;
+  onUndo: () => boolean;
+  onRedo: () => boolean;
+  canUndo: boolean;
+  canRedo: boolean;
   onOpenTableModal: () => void;
   onOpenImageModal: () => void;
   onOpenMathModal: () => void;
@@ -31,6 +37,10 @@ interface EditorPaneProps {
 export const EditorPane: React.FC<EditorPaneProps> = ({
   value,
   onChange,
+  onUndo,
+  onRedo,
+  canUndo,
+  canRedo,
   onOpenTableModal,
   onOpenImageModal,
   onOpenMathModal,
@@ -67,6 +77,31 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     }
   };
 
+  const applyHistory = (action: () => boolean) => {
+    if (!action()) return;
+    setTimeout(() => {
+      textareaRef.current?.focus();
+      updateCursorPosition();
+    }, 0);
+  };
+
+  // Ctrl/Cmd+Z -> undo; Ctrl/Cmd+Y and Ctrl/Cmd+Shift+Z -> redo.
+  // Bound to the textarea only, so other inputs and modals keep native behavior.
+  const handleHistoryKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    if (e.altKey) return;
+    const key = e.key.toLowerCase();
+    const isZ = e.code === 'KeyZ' || key === 'z' || key === 'я';
+    const isY = e.code === 'KeyY' || key === 'y' || key === 'н';
+    if (!isZ && !isY) return;
+
+    const handled = isZ && !e.shiftKey ? onUndo() : onRedo();
+    if (handled) {
+      e.preventDefault();
+      setTimeout(updateCursorPosition, 0);
+    }
+  };
+
   const insertTextAtCursor = (prefix: string, suffix = '', defaultText = '') => {
     const textarea = textareaRef.current;
     if (!textarea) return;
@@ -78,7 +113,8 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
 
     const replacement = prefix + selectedText + suffix;
     const newValue = currentVal.substring(0, start) + replacement + currentVal.substring(end);
-    onChangeRef.current(newValue);
+    // Toolbar/modal insertion is an atomic action: it must be its own undo step.
+    onChangeRef.current(newValue, { coalesce: false });
 
     setTimeout(() => {
       textarea.focus();
@@ -137,6 +173,31 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     <div className="flex-1 flex flex-col h-full bg-surface border-r border-line overflow-hidden">
       {/* Clean Editorial Toolbar */}
       <div className="h-11 border-b border-line bg-canvas/70 px-3 flex items-center justify-between shrink-0 overflow-x-auto gap-2 select-none">
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            title="Отменить (Ctrl+Z)"
+            aria-label="Отменить (Ctrl+Z)"
+            onClick={() => applyHistory(onUndo)}
+            disabled={!canUndo}
+            className="p-1.5 rounded-lg transition-colors text-muted hover:text-ink hover:bg-subtle disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-muted"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Повторить (Ctrl+Y)"
+            aria-label="Повторить (Ctrl+Y)"
+            onClick={() => applyHistory(onRedo)}
+            disabled={!canRedo}
+            className="p-1.5 rounded-lg transition-colors text-muted hover:text-ink hover:bg-subtle disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-muted"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="h-4 w-px bg-line shrink-0" />
+
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
@@ -291,9 +352,10 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           ref={textareaRef}
           value={value}
           onChange={(e) => {
-            onChange(e.target.value);
+            onChange(e.target.value, { coalesce: true });
             updateCursorPosition();
           }}
+          onKeyDown={handleHistoryKeyDown}
           onKeyUp={updateCursorPosition}
           onClick={updateCursorPosition}
           onScroll={handleScroll}
