@@ -1,0 +1,31 @@
+# Docker build context excludes (root context = frontend source tree).
+.git
+.github
+node_modules
+dist
+dist-ssr
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Backend is built from ./backend with its own context/.dockerignore
+backend
+
+# Python / tooling leftovers (defense in depth for the frontend context)
+**/__pycache__
+**/*.pyc
+.venv
+venv
+
+# Test / coverage artifacts
+coverage
+.nyc_output
+
+# Editors and OS metadata
+.vscode
+.idea
+.DS_Store
+Thumbs.db
+*.log

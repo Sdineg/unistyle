@@ -10,6 +10,11 @@ services:
     # Host port omitted to avoid conflicting with a local PostgreSQL on 5432; backend connects via db:5432
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    security_opt:
+      - "no-new-privileges:true"
+    mem_limit: 512m
+    cpus: 1.0
+    shm_size: 256m
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-unistyle} -d ${POSTGRES_DB:-unistyle}"]
       interval: 5s
@@ -32,11 +37,38 @@ services:
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-60}
       REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-14}
       STORAGE_DIR: /app/storage
-      CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173
+      # Production defaults stay safe: switch ENVIRONMENT to production, set a unique
+      # SECRET_KEY and SEED_DEMO=false for a real deployment.
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      SEED_DEMO: ${SEED_DEMO:-true}
+      ALLOW_INSECURE_DEFAULTS: ${ALLOW_INSECURE_DEFAULTS:-false}
+      ENABLE_DOCS: ${ENABLE_DOCS:-true}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      RATE_LIMIT_AUTH_ATTEMPTS: ${RATE_LIMIT_AUTH_ATTEMPTS:-10}
+      RATE_LIMIT_AUTH_WINDOW_SECONDS: ${RATE_LIMIT_AUTH_WINDOW_SECONDS:-60}
+      RATE_LIMIT_DOCUMENTS_ATTEMPTS: ${RATE_LIMIT_DOCUMENTS_ATTEMPTS:-120}
+      RATE_LIMIT_DOCUMENTS_WINDOW_SECONDS: ${RATE_LIMIT_DOCUMENTS_WINDOW_SECONDS:-60}
+      # nginx overwrites X-Real-IP with the real client address, so rate limiting
+      # can key on it. The backend port is bound to loopback only.
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-true}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173}
+      # LibreOffice needs a writable HOME; /tmp is a writable tmpfs below.
+      HOME: /tmp
+      TMPDIR: /tmp
+    # Expose the API only on the loopback interface; the frontend nginx proxies /api internally.
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - storage_data:/app/storage
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    mem_limit: 2g
+    cpus: 1.0
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
       interval: 10s
@@ -53,7 +85,24 @@ services:
       backend:
         condition: service_healthy
     ports:
-      - "3000:80"
+      - "3000:8080"
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    mem_limit: 128m
+    cpus: 0.50
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
 volumes:
   postgres_data:
