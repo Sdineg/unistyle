@@ -15,12 +15,13 @@
   * Личный кабинет: управление проектами и архивом готовых файлов (`.docx`, `.pdf`, `.zip`, `.md`) — **просмотр PDF прямо в браузере**, скачивание и удаление.
 * **Backend (`backend/app/`)**:
   * **Python 3.12 + FastAPI** (API-first).
-  * Интерактивная документация: **Swagger UI** (`/docs`), **ReDoc** (`/redoc`), схема OpenAPI (`/openapi.json`).
+  * Интерактивная документация: **Swagger UI** (`/docs`), **ReDoc** (`/redoc`), схема OpenAPI (`/openapi.json`) — доступна только при `ENABLE_DOCS=true`; при `ENABLE_DOCS=false` эти маршруты не регистрируются и возвращают 404.
   * Движок генерации `.docx` (`python-docx`, `docxcompose`, конвертация LaTeX → Word OMML, склейка загруженного одностраничного `.docx`-титульника) и конвертация в `.pdf` через **LibreOffice headless**.
   * Валидатор структуры и стилевой корректор по **СТО СГАУ 02068410-004-2018** и **ГОСТ 7.1-2003**.
   * Защищённое файловое хранилище в Docker volume (`/app/storage`) с проверкой владельца на каждом эндпоинте.
 * **База данных (`PostgreSQL 16` + `SQLAlchemy 2.0` + `Alembic`)**:
-  * Нормализованная схема (3НФ): `roles`, `users`, `refresh_sessions`, `projects`, `project_assets`, `generated_files`, `bibliography_sources`, `project_bibliography`.
+  * Нормализованная схема (в основном 3НФ, с осознанными денормализациями): `roles`, `users`, `refresh_sessions`, `projects`, `project_assets`, `generated_files`, `bibliography_sources`. Денормализации нужны для производительности и устойчивости истории: например, `project_assets.owner_id` дублирует владельца проекта для быстрой проверки доступа, а `generated_files.project_title_snapshot` и `lint_errors_count` хранят снимок состояния на момент экспорта.
+  * Библиография конкретного документа хранится в Markdown-блоке `:::bib` внутри проекта, а `bibliography_sources` — это личная библиотека источников пользователя. Устаревшая связующая таблица `project_bibliography` удаляется миграцией `0002_drop_project_bibliography`.
   * Индексы для поиска и сортировки, внешние ключи (`Foreign Keys`) с каскадными правилами целостности, RBAC (`student`, `admin`) и строгая изоляция данных пользователей.
 
 ---
@@ -33,7 +34,7 @@
 
 - **Docker Desktop** — скачайте с [официального сайта](https://www.docker.com/products/docker-desktop/) и установите. После установки запустите программу и дождитесь статуса **Engine running**.
 - **Git** — программа для скачивания проекта: [git-scm.com/downloads](https://git-scm.com/downloads).
-- **Свободные порты 3000 и 8000.** Порт — «дверь», через которую браузер общается с сервисом. Если её занимает другая программа, запуск не получится.
+- **Свободные порты 3000 и 8000.** Наружу публикуется только frontend на `http://localhost:3000` (внутри контейнера nginx слушает непривилегированный порт `8080`). Backend API доступен только на loopback-интерфейсе `http://127.0.0.1:8000` и не должен быть доступен из сети.
 - **8 ГБ оперативной памяти** и **около 5 ГБ свободного места** на диске.
 - **Интернет** — при первом запуске скачиваются необходимые файлы.
 
@@ -90,13 +91,14 @@ git --version
 2. Применит миграции базы данных (`alembic upgrade head`).
 3. Создаст роли, тестовые учётные записи и демонстрационный проект (`python -m app.seed`).
 4. Запустит backend (API) и frontend (интерфейс) с проксированием `/api/`, `/docs`, `/redoc`, `/openapi.json`.
+   Документация API проксируется только если в `.env` задано `ENABLE_DOCS=true` (значение по умолчанию для локального запуска). При `ENABLE_DOCS=false` backend не регистрирует эти маршруты, и `/docs` через frontend возвращает 404.
 
 ### 2.3. Адреса после запуска
 
 - **Приложение:** [http://localhost:3000](http://localhost:3000)
-- **Документация API (Swagger UI):** [http://localhost:3000/docs](http://localhost:3000/docs) (или [http://localhost:8000/docs](http://localhost:8000/docs))
-- **ReDoc:** [http://localhost:8000/redoc](http://localhost:8000/redoc)
-- **Проверка состояния:** [http://localhost:8000/api/v1/health](http://localhost:8000/api/v1/health)
+- **Документация API (Swagger UI):** [http://localhost:3000/docs](http://localhost:3000/docs) — раздел доступен только при `ENABLE_DOCS=true` (по умолчанию `true`). Прямой адрес backend — [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs), он доступен только с этой же машины.
+- **ReDoc:** [http://localhost:3000/redoc](http://localhost:3000/redoc) (или [http://127.0.0.1:8000/redoc](http://127.0.0.1:8000/redoc))
+- **Проверка состояния:** [http://127.0.0.1:8000/api/v1/health](http://127.0.0.1:8000/api/v1/health) или [http://localhost:3000/api/v1/health](http://localhost:3000/api/v1/health)
 
 ### 2.4. Тестовые учётные записи
 
@@ -126,7 +128,7 @@ docker compose logs -f backend   # смотреть журнал работы AP
 | :--- | :--- |
 | `docker: command not found` | Docker Desktop не установлен или не запущен. Установите/откройте его и дождитесь Engine running. |
 | `failed to connect to the docker API` | Docker Desktop ещё загружается. Подождите минуту и повторите команду. |
-| `Ports are not available` | Порты 3000 или 8000 заняты другой программой. Закройте её и запустите снова. |
+| `Ports are not available` | Порты 3000 или 8000 заняты другой программой. Порт 8000 привязан только к `127.0.0.1`, но всё равно должен быть свободен. Закройте программу и запустите снова. |
 | `backend is unhealthy` | Посмотрите причину в журнале: `docker compose logs backend`. |
 | Сборка зависла на скачивании | Проверьте интернет и повторите `docker compose up -d --build`. |
 
@@ -144,6 +146,8 @@ docker compose logs -f backend   # смотреть журнал работы AP
 4. Нажмите **«Титульник»**, чтобы заполнить титульный лист, и **«Авто-исправление»**, чтобы сервис поправил типичные ошибки оформления.
 5. Нажмите **«Скачать DOCX»** (в гостевом режиме) или **«Собрать DOCX»** (после входа).
 6. Войдите в аккаунт, чтобы проекты и готовые файлы сохранялись в **личном кабинете**. Черновик из песочницы можно перенести в аккаунт после входа.
+
+> Предпросмотр пагинации в правой панели ориентировочный: он оценивает число строк и принудительные разрывы перед разделами, но итоговая разбивка в DOCX/PDF зависит от шрифта, переносов и высоты таблиц.
 
 ### 3.2. Панель инструментов
 
@@ -296,29 +300,31 @@ $$ \rho = \frac{m}{V} $$
 
 ## 4. Примеры основных запросов к API (для разработчиков)
 
+Примеры обращаются к backend напрямую по loopback-адресу `http://127.0.0.1:8000`; из браузера те же маршруты доступны через frontend как `http://localhost:3000/api/v1/...`.
+
 ### Вход и получение JWT-токена
 ```bash
-curl -X POST http://localhost:8000/api/v1/auth/login \
+curl -X POST http://127.0.0.1:8000/api/v1/auth/login \
   -H "Content-Type: application/json" \
   -d '{"email": "student@ssau.ru", "password": "Student123!"}'
 ```
 
 ### Проверка Markdown по СТО СГАУ 02068410-004-2018
 ```bash
-curl -X POST http://localhost:8000/api/v1/documents/lint \
+curl -X POST http://127.0.0.1:8000/api/v1/documents/lint \
   -H "Content-Type: application/json" \
   -d '{"markdown": "# Введение.\n\nТекст:\n- Пункт 1"}'
 ```
 
 ### Получение списка проектов (с изоляцией по владельцу)
 ```bash
-curl http://localhost:8000/api/v1/projects \
+curl http://127.0.0.1:8000/api/v1/projects \
   -H "Authorization: Bearer <ACCESS_TOKEN>"
 ```
 
 ### Создание нового проекта
 ```bash
-curl -X POST http://localhost:8000/api/v1/projects \
+curl -X POST http://127.0.0.1:8000/api/v1/projects \
   -H "Authorization: Bearer <ACCESS_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{"title": "Отчет по практике", "work_type": "ОТЧЕТ ПО ПРАКТИКЕ"}'
@@ -326,7 +332,7 @@ curl -X POST http://localhost:8000/api/v1/projects \
 
 ### Загрузка изображения в проект
 ```bash
-curl -X POST http://localhost:8000/api/v1/projects/<PROJECT_ID>/assets/image \
+curl -X POST http://127.0.0.1:8000/api/v1/projects/<PROJECT_ID>/assets/image \
   -H "Authorization: Bearer <ACCESS_TOKEN>" \
   -F "file=@diagram.png" \
   -F "caption=Архитектурная схема сервиса"
@@ -334,7 +340,7 @@ curl -X POST http://localhost:8000/api/v1/projects/<PROJECT_ID>/assets/image \
 
 ### Сборка DOCX (+ PDF-превью через LibreOffice) и сохранение в ЛК
 ```bash
-curl -X POST http://localhost:8000/api/v1/projects/<PROJECT_ID>/export \
+curl -X POST http://127.0.0.1:8000/api/v1/projects/<PROJECT_ID>/export \
   -H "Authorization: Bearer <ACCESS_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{"format": "docx"}'
@@ -343,26 +349,141 @@ curl -X POST http://localhost:8000/api/v1/projects/<PROJECT_ID>/export \
 ### Список файлов в Личном кабинете, просмотр, скачивание и удаление
 ```bash
 # Список готовых файлов
-curl http://localhost:8000/api/v1/files \
+curl http://127.0.0.1:8000/api/v1/files \
   -H "Authorization: Bearer <ACCESS_TOKEN>"
 
 # Скачивание файла
-curl -O -J http://localhost:8000/api/v1/files/<FILE_ID>/download \
+curl -O -J http://127.0.0.1:8000/api/v1/files/<FILE_ID>/download \
   -H "Authorization: Bearer <ACCESS_TOKEN>"
 
 # Предпросмотр PDF
-curl http://localhost:8000/api/v1/files/<FILE_ID>/preview \
+curl http://127.0.0.1:8000/api/v1/files/<FILE_ID>/preview \
   -H "Authorization: Bearer <ACCESS_TOKEN>" --output preview.pdf
 
 # Удаление файла
-curl -X DELETE http://localhost:8000/api/v1/files/<FILE_ID> \
+curl -X DELETE http://127.0.0.1:8000/api/v1/files/<FILE_ID> \
   -H "Authorization: Bearer <ACCESS_TOKEN>"
 ```
 
 ### Выход из аккаунта (отзыв Refresh-сессии)
 ```bash
-curl -X POST http://localhost:8000/api/v1/auth/logout \
+curl -X POST http://127.0.0.1:8000/api/v1/auth/logout \
   -H "Authorization: Bearer <ACCESS_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{"refresh_token": "<REFRESH_TOKEN>"}'
 ```
+
+---
+
+## 5. Тесты и CI
+
+Проект использует два независимых набора тестов. Оба запускаются локально без Docker, PostgreSQL и LibreOffice.
+
+Актуальное состояние: **100 backend-тестов** (`unittest`) и **76 frontend-тестов** (Vitest), production-сборка frontend проходит (`npm run build`).
+
+### 5.1. Backend (stdlib `unittest`)
+
+Тесты лежат в `backend/tests/` и проверяют чистые модули `sto_parser` (разбор и библиография), `sto_linter`, `html_sanitizer`, `rate_limit_rules`, `data_uri`, `image_format`, `docx_inspect` и SVG-санитайзер — они не требуют FastAPI, SQLAlchemy и запущенной БД.
+
+**Windows (PowerShell):**
+
+```powershell
+$env:PYTHONPATH='backend'
+python -m unittest discover -s backend/tests -v
+```
+
+**Linux / macOS:**
+
+```bash
+PYTHONPATH=backend python -m unittest discover -s backend/tests -v
+```
+
+Для полного набора без пропусков нужны три пакета: `defusedxml==0.7.1` (тесты SVG-санитайзера), `python-docx==1.1.2` (тесты структурной оценки страниц `.docx`) и `Pillow==11.0.0` (тесты определения фактического формата изображения). Без них соответствующие классы тестов помечаются как skipped, а не падают. CI устанавливает все три пакета явно, поэтому в CI выполняются все 100 тестов.
+
+### 5.2. Frontend (Vitest)
+
+```bash
+npm ci            # воспроизводимая установка строго по package-lock.json
+npm test          # однократный прогон
+npm run test:watch
+npm run build     # type-check + production-сборка
+```
+
+Конфигурация — `vitest.config.ts`; тесты находятся в `src/core/__tests__/*.test.ts` и работают с реальными модулями парсера, CSV, линтера, автоисправлений, очистки Markdown и библиографии (окружение `node`, без браузера).
+
+### 5.3. Непрерывная интеграция (GitHub Actions)
+
+Workflow `.github/workflows/ci.yml` запускается на push в `main` и на pull request и содержит три job:
+
+* **backend** — Python 3.12, установка `defusedxml==0.7.1`, `python-docx==1.1.2` и `Pillow==11.0.0`, затем `PYTHONPATH=backend python -m unittest discover -s backend/tests -v` (все 100 тестов, без skip);
+* **frontend** — Node.js 22, `npm ci`, `npm run build`, `npm test` (76 тестов); дополнительно `npm audit --omit=dev` с `continue-on-error: true` — отчёт не блокирует сборку;
+* **docker-build** — `docker build -t sniudoc-backend ./backend` и `docker build -t sniudoc-frontend -f Dockerfile.frontend .` без push. Job проверяет, что non-root backend-образ и unprivileged-nginx frontend-образ собираются; таймаут 30 минут.
+
+Кэши npm и pip включены. Тот же `package-lock.json` используется в `Dockerfile.frontend`, поэтому рассинхронизация lock-файла ломает и Docker-сборку, и CI.
+
+---
+
+## 6. Безопасность и продакшен
+
+### 6.1. Минимальный чек-лист перед публикацией
+
+1. Установите `ENVIRONMENT=production` в `.env`.
+2. Установите `SEED_DEMO=false`, чтобы не создавать демонстрационные учётные записи и проект.
+3. Задайте случайный `SECRET_KEY`, например:
+   ```bash
+   python -c "import secrets; print(secrets.token_urlsafe(48))"
+   ```
+   В production backend отказывается стартовать с дефолтным `SECRET_KEY` (обойти проверку можно только явным `ALLOW_INSECURE_DEFAULTS=true`, что не рекомендуется).
+4. Смените пароли демонстрационных учётных записей `student@ssau.ru` и `admin@ssau.ru` или удалите их.
+5. Установите `ENABLE_DOCS=false`, если Swagger UI (`/docs`), ReDoc (`/redoc`) и `/openapi.json` не должны быть публичными. Дополнительно ограничьте доступ к ним на reverse proxy, через VPN или Basic Auth.
+6. Не публикуйте PostgreSQL и backend-порт напрямую; наружу должен смотреть только frontend/nginx. В `docker-compose.yml` backend уже привязан к `127.0.0.1:8000`, а frontend — `3000:8080`.
+7. Проверьте `CORS_ORIGINS`: в production оставьте только реальный домен приложения.
+8. Завершайте TLS на доверенном reverse proxy (HTTPS) и не выставляйте этот nginx напрямую в интернет по HTTP.
+9. Настройте резервное копирование volume `postgres_data` (БД) и `storage_data` (загруженные и сгенерированные файлы).
+
+### 6.2. Документация API и переменные окружения
+
+- `ENABLE_DOCS=true` — Swagger UI `/docs`, ReDoc `/redoc` и `/openapi.json` доступны (через frontend: `http://localhost:3000/docs`). Это удобно локально и нежелательно в публичном production.
+- `ENABLE_DOCS=false` — backend не регистрирует эти маршруты: они возвращают 404, а не скрытую страницу. В production рекомендуется `false`; при необходимости оставьте доступ только через VPN/Basic Auth на reverse proxy.
+- Rate limiting настраивается переменными `RATE_LIMIT_ENABLED`, `RATE_LIMIT_AUTH_ATTEMPTS`, `RATE_LIMIT_AUTH_WINDOW_SECONDS`, `RATE_LIMIT_DOCUMENTS_ATTEMPTS`, `RATE_LIMIT_DOCUMENTS_WINDOW_SECONDS`. Лимиты применяются к `/auth/login`, `/auth/token`, `/auth/register`, `/auth/change-password`, `/documents/lint` и `/documents/autofix`; `/auth/refresh` намеренно не ограничивается, чтобы не ломать ротацию токенов.
+- `TRUST_PROXY_HEADERS=true` означает, что лимиты считаются по `X-Real-IP`. Это корректно только за доверенным nginx из `docker-compose.yml`, который сам перезаписывает заголовок. Если backend доступен напрямую (без прокси), установите `false`, иначе клиент сможет подделать `X-Real-IP` и обойти per-IP лимит.
+- `CORS_ORIGINS` — точный список origin'ов через запятую; в production не используйте `*` и localhost.
+
+### 6.3. Заголовки безопасности, CSP и HSTS
+
+`nginx.conf` добавляет на все ответы `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Content-Security-Policy` и `Strict-Transport-Security`. Для SPA действует строгий CSP (`default-src 'self'`, без `unsafe-eval`), а для `/docs`, `/redoc`, `/openapi.json` — отдельная, более узкая политика, необходимая Swagger UI/ReDoc.
+
+HSTS отправляется только когда TLS-прокси сообщает HTTPS через `X-Forwarded-Proto: https`; при обычном HTTP заголовок пустой и не отправляется. Поэтому включайте HSTS осознанно: после первого HTTPS-ответа браузер будет требовать HTTPS для домена в течение года (`max-age=31536000; includeSubDomains`).
+
+### 6.4. Контейнеры и изоляция
+
+- Backend-образ собирается на `python:3.12-slim` и запускается от непривилегированного пользователя `app` (`USER app`), а не от root.
+- Frontend использует `nginxinc/nginx-unprivileged:1.27-alpine`, работает от UID 101 и слушает `8080`; наружу порт публикуется как `3000:8080`.
+- В `docker-compose.yml` у backend и frontend включены `read_only: true`, `cap_drop: ALL`, `security_opt: no-new-privileges:true` и `tmpfs` для `/tmp` и служебных каталогов nginx. База данных также работает с `no-new-privileges`.
+- Лимиты памяти: backend `2g` (LibreOffice headless для PDF), frontend `128m`, база `512m`. Backend получает `cpus: 1.0`, frontend — `0.50`.
+- `.dockerignore` в корне и в `backend/` исключают `.git`, `node_modules`, `dist`, `.env`, виртуальные окружения, тесты и кэши, чтобы секреты и лишние файлы не попадали в контекст сборки.
+- nginx принимает тело запроса до `60M` (`client_max_body_size`), чтобы гостевая загрузка до 50 МБ с JSON/base64-оверхедом не упиралась в ложный 413.
+
+### 6.5. Небезопасные загрузки: SVG и титульный DOCX
+
+- **SVG** проходит строгий allowlist-санитайзер (`backend/app/services/svg_sanitizer.py`) на `defusedxml`: DTD/entities отклоняются; элементы `script`, `foreignObject`, `image`, анимации и ссылки `<a>` отклоняются; атрибуты `style` и внешние `url(...)`/`href` отклоняются. Разрешены только внутренние ссылки вида `url(#id)` и `href="#id"` на `<use>`. В хранилище попадает канонизированный документ, а не исходный файл; при нарушении загрузка отклоняется с 400.
+- **Титульный `.docx`** проверяется на число страниц через LibreOffice headless и `pypdf`: при `MAX_TITLE_DOCX_PAGES=1` многостраничный файл отклоняется. Если LibreOffice недоступен (например, локальная разработка), используется структурная оценка `docx_inspect` по явным/сохранённым разрывам страниц и секциям. Оценка может быть строже или приблизительной, поэтому в production рассчитывайте на LibreOffice; ответ об ошибке помечается как приблизительный.
+
+### 6.6. Аутентификация и сессии
+
+- JWT access-токен и refresh-токен хранятся в `localStorage`; это осознанный компромисс для SPA. XSS-риск снижается строгим CSP и санитайзерами, но при компрометации браузера токены доступны скрипту. Не встраивайте сторонние скрипты в приложение.
+- Выход из аккаунта отзывает refresh-сессию на сервере и очищает локальные токены.
+- Смена пароля отзывает все активные refresh-сессии пользователя и завершает вход в интерфейсе — требуется повторный вход. Уже выданные access-токены остаются валидными до истечения `ACCESS_TOKEN_EXPIRE_MINUTES` (по умолчанию 60 минут); для мгновенного отзыва нужен дополнительный механизм blocklist.
+- Пароли хранятся как bcrypt-хеши; в production обязательны случайный `SECRET_KEY` и HTTPS.
+
+### 6.7. Масштабирование rate limit
+
+Встроенный rate limit — **per-process**: счётчики живут в памяти одного uvicorn-воркера. При `N` воркерах или контейнерах эффективный лимит становится примерно `N × limit`. Для строгого ограничения на нескольких репликах используйте лимиты на reverse proxy (nginx `limit_req`) или общий Redis-бэкенд; текущая реализация Redis не использует.
+
+### 6.8. Известные ограничения
+
+- Нет распределённого rate limit и общего хранилища сессий/счётчиков.
+- Нет сброса пароля по email и подтверждения email.
+- Нет антивирусной проверки загружаемых файлов; DOCX/SVG ограничены allowlist/структурной проверкой и изоляцией LibreOffice, но не сигнатурами malware.
+- Docker-образы и nginx-конфигурация проверяются CI-сборкой, но полный runtime-сценарий (TLS-прокси, PDF-конвертация, CSP в браузере) требует отдельного стенда.
+- Предпросмотр пагинации ориентировочный (см. раздел 3.1), итоговая разбивка зависит от LibreOffice/Word.

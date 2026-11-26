@@ -12,6 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-liberation \
     fonts-dejavu-core \
     fontconfig \
+    libcairo2 \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
@@ -30,8 +31,20 @@ COPY requirements.txt /app/requirements.txt
 RUN pip install --upgrade pip && pip install -r /app/requirements.txt
 
 COPY . /app
-RUN sed -i 's/\r$//' /app/entrypoint.sh && chmod +x /app/entrypoint.sh \
-    && mkdir -p /app/storage
+
+# Run the application as an unprivileged system user. LibreOffice and the
+# application use /tmp for their temporary profiles because the app user has
+# no writable home directory; /app/storage stays writable for uploads/exports.
+RUN sed -i 's/\r$//' /app/entrypoint.sh \
+    && chmod +x /app/entrypoint.sh \
+    && mkdir -p /app/storage \
+    && groupadd --system app \
+    && useradd --system --gid app --home-dir /tmp --shell /usr/sbin/nologin app \
+    && chown -R app:app /app
+
+ENV HOME=/tmp
+
+USER app
 
 EXPOSE 8000
 

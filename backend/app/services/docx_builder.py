@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import math
 import re
 import tempfile
 import uuid
@@ -25,12 +26,20 @@ from lxml import etree
 from PIL import Image
 
 from app.config import get_settings
-from app.services.sto_parser import format_sto_bib_record, parse_markdown_to_sto
+from app.services.data_uri import (
+    image_ext_for_subtype,
+    iter_markdown_data_images,
+    parse_data_uri,
+    rasterize_svg_to_png,
+)
+from app.services.sto_parser import format_sto_bib_record, format_table_caption, parse_markdown_to_sto
+from app.services.svg_sanitizer import SvgValidationError, sanitize_svg_bytes
 
 settings = get_settings()
 
 _ASSET_URL_RE = re.compile(r"^asset://([0-9a-fA-F-]{36})$")
-_DATA_IMG_RE = re.compile(r"^data:image/([^;]+);base64,(.+)$", re.DOTALL)
+PAGE_CAPACITY_LINES = 34
+_CHARS_PER_LINE = 85
 
 OMML_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -342,30 +351,41 @@ def _latex_fallback_text(latex: str) -> str:
 
 
 def _resolve_image_stream(src: str, assets_map: dict[str, Path]) -> io.BytesIO | None:
-    """Load PNG/JPEG bytes from asset://<uuid> or base64 data URL for python-docx."""
+    """Load PNG/JPEG bytes from asset://<uuid> or a base64/utf8 data URI for python-docx.
+
+    SVG sources are rasterized to PNG when optional ``cairosvg`` is installed;
+    otherwise the caller renders a caption placeholder instead of failing.
+    """
     raw_bytes: bytes | None = None
-    ext = ""
+    is_svg = False
 
     am = _ASSET_URL_RE.match(src.strip())
     if am:
         asset_path = assets_map.get(am.group(1).lower())
         if asset_path and asset_path.exists():
             raw_bytes = asset_path.read_bytes()
-            ext = asset_path.suffix.lower()
+            is_svg = asset_path.suffix.lower() == ".svg"
     else:
-        dm = _DATA_IMG_RE.match(src.strip())
-        if dm:
-            mime_sub = dm.group(1).lower()
-            b64_data = dm.group(2)
-            if "svg" in mime_sub:
-                return None  # SVG requires rasterizer; handled gracefully with caption placeholder
-            try:
-                raw_bytes = base64.b64decode(b64_data, validate=False)
-            except Exception:
-                return None
+        parsed = parse_data_uri(src)
+        if parsed:
+            subtype, raw_bytes = parsed
+            is_svg = image_ext_for_subtype(subtype) == ("svg", "image/svg+xml")
 
-    if not raw_bytes or ext == ".svg":
+    if not raw_bytes:
         return None
+
+    if is_svg:
+        try:
+            raw_bytes = sanitize_svg_bytes(raw_bytes, max_bytes=settings.MAX_ASSET_SIZE_BYTES)
+        except SvgValidationError:
+            return None
+
+        png_bytes = rasterize_svg_to_png(raw_bytes)
+        if not png_bytes:
+            return None
+        stream = io.BytesIO(png_bytes)
+        stream.seek(0)
+        return stream
 
     try:
         with Image.open(io.BytesIO(raw_bytes)) as img:
@@ -493,27 +513,71 @@ def _render_sto_title_page(doc: Document, title_cfg: dict[str, Any]) -> None:
     _add_styled_run(p_city, f"{city} {year}", size_pt=12)
 
 
+def _estimate_paragraph_lines(text: str) -> int:
+    return max(1, math.ceil(len(text) / _CHARS_PER_LINE))
+
+
+def _estimate_block_lines(blk: dict[str, Any], heading_count: int) -> float:
+    """Rough line estimate used to approximate page numbers (A4, 1.5 spacing)."""
+    btype = blk["type"]
+    if btype == "heading":
+        return 3
+    if btype == "paragraph":
+        return _estimate_paragraph_lines(blk.get("text", "")) + 1
+    if btype == "list":
+        return sum(_estimate_paragraph_lines(item.text) for item in blk.get("items", []))
+    if btype == "table":
+        return 2 + len(blk.get("rows", [])) * 1.5
+    if btype == "figure":
+        return 14
+    if btype == "formula":
+        return 3
+    if btype == "bibliography":
+        return 2 + len(blk.get("sources", [])) * 2
+    if btype == "appendix":
+        return 5 + math.ceil(len(blk.get("content", "")) / 80)
+    if btype == "toc":
+        return 2 + heading_count
+    return 1
+
+
 def _compute_heading_pages(blocks: list[dict[str, Any]], title_enabled: bool) -> list[int]:
-    """Compute realistic page numbers for each heading matching page-break rules."""
+    """Estimate realistic page numbers for each heading using page-break rules and line capacity."""
     page_num = 2 if title_enabled else 1
+    used_lines = 0.0
     first_content = True
+    heading_count = sum(1 for blk in blocks if blk["type"] == "heading")
     heading_pages: list[int] = []
 
     for blk in blocks:
         btype = blk["type"]
         starts_new_page = (
-            btype in ("toc", "appendix", "bibliography")
+            btype in ("toc", "appendix")
+            or (btype == "bibliography" and not blk.get("heading_already_rendered"))
             or (btype == "heading" and (blk["level"] == 1 or blk["is_structural"]))
         )
+
         if starts_new_page:
-            if not first_content:
+            if first_content:
+                first_content = False
+                used_lines = 0.0
+            else:
                 page_num += 1
-            first_content = False
+                used_lines = 0.0
         else:
             first_content = False
 
         if btype == "heading":
             heading_pages.append(page_num)
+
+        used_lines += _estimate_block_lines(blk, heading_count)
+        if used_lines > PAGE_CAPACITY_LINES:
+            # Number of extra pages after the current one. Using ceil(...) - 1 keeps
+            # a page that is exactly full as the current page (used == capacity),
+            # so the next page-break block advances by exactly one page.
+            overflow_pages = max(0, math.ceil(used_lines / PAGE_CAPACITY_LINES) - 1)
+            page_num += overflow_pages
+            used_lines -= overflow_pages * PAGE_CAPACITY_LINES
 
     return heading_pages
 
@@ -622,7 +686,15 @@ def _append_body_blocks(
             p_cap.paragraph_format.space_before = Pt(8)
             p_cap.paragraph_format.space_after = Pt(4)
             p_cap.paragraph_format.keep_with_next = True
-            _add_styled_run(p_cap, f"Таблица {block['table_number']} – {block['title']}", size_pt=14)
+            _add_styled_run(
+                p_cap,
+                format_table_caption(
+                    block["table_number"],
+                    block["title"],
+                    bool(block.get("title_explicit")),
+                ),
+                size_pt=14,
+            )
 
             headers = block["headers"]
             rows = block["rows"]
@@ -740,12 +812,15 @@ def _append_body_blocks(
             continue
 
         if btype == "bibliography":
-            ensure_page_break()
-            p_hdr = doc.add_paragraph()
-            p_hdr.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            p_hdr.paragraph_format.first_line_indent = Cm(0)
-            p_hdr.paragraph_format.space_after = Pt(12)
-            _add_styled_run(p_hdr, "СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ", size_pt=14, bold=True)
+            if block.get("heading_already_rendered"):
+                first_content_block = False
+            else:
+                ensure_page_break()
+                p_hdr = doc.add_paragraph()
+                p_hdr.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                p_hdr.paragraph_format.first_line_indent = Cm(0)
+                p_hdr.paragraph_format.space_after = Pt(12)
+                _add_styled_run(p_hdr, "СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ", size_pt=14, bold=True)
 
             for idx, src in enumerate(block["sources"], start=1):
                 p_item = doc.add_paragraph()
@@ -784,7 +859,7 @@ def _append_body_blocks(
                     p_c.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
                     p_c.paragraph_format.first_line_indent = Cm(1.25)
                     p_c.paragraph_format.line_spacing = 1.5
-                    _add_styled_run(p_c, para_line.strip(), size_pt=14)
+                    _add_formatted_inline(p_c, para_line.strip(), parsed.citation_map, size_pt=14)
 
 
 def build_docx_bytes(
@@ -916,25 +991,31 @@ def build_zip_bundle_bytes(
 
     clean_md = re.sub(r"!\[([^\]]*)\]\(asset://([0-9a-fA-F-]{36})\)", _repl, markdown)
 
-    # Also extract inline base64 images into ./images/
-    def _repl_b64(match: re.Match[str]) -> str:
+    # Also extract inline data URI images (base64 and utf8/charset-encoded SVG) into ./images/
+    def _repl_data_uri(match: re.Match[str]) -> str:
         nonlocal counter
-        caption, subtype, b64 = match.group(1), match.group(2), match.group(3)
-        try:
-            decoded = base64.b64decode(b64, validate=False)
-        except Exception:
+        caption, data_uri = match.group(1), match.group(2)
+        parsed = parse_data_uri(data_uri)
+        if not parsed:
             return match.group(0)
-        ext = "svg" if "svg" in subtype else ("jpg" if "jpeg" in subtype else subtype.split("+")[0])
+        subtype, decoded = parsed
+        mapping = image_ext_for_subtype(subtype)
+        if mapping is None or not decoded:
+            return match.group(0)
+        ext, _ = mapping
         fname = f"embedded_{counter}.{ext}"
         counter += 1
         used_files[fname] = decoded  # type: ignore[assignment]
         return f"![{caption}](./images/{fname})"
 
-    clean_md = re.sub(
-        r"!\[([^\]]*)\]\(data:image/([^;]+);base64,([^)]+)\)",
-        _repl_b64,
-        clean_md,
-    )
+    pieces: list[str] = []
+    last_pos = 0
+    for match in iter_markdown_data_images(clean_md):
+        pieces.append(clean_md[last_pos:match.start()])
+        pieces.append(_repl_data_uri(match))
+        last_pos = match.end()
+    pieces.append(clean_md[last_pos:])
+    clean_md = "".join(pieces)
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:

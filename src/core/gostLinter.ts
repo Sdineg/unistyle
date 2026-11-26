@@ -1,6 +1,11 @@
 import { LintMessage } from '../types/document';
-import { parseCsvRow } from './csvTableParser';
-import { ParseResult, STRUCTURAL_HEADINGS } from './parser';
+import {
+  advanceQuoteState,
+  detectCsvDelimiter,
+  parseCsvRow,
+  type CsvDelimiter,
+} from './csvTableParser';
+import { ParseResult, STRUCTURAL_HEADINGS, isFenceOpener } from './parser';
 
 const FORBIDDEN_RU_LETTERS = new Set(['Ё', 'З', 'Й', 'О', 'Ч', 'Ь', 'Ъ', 'Ы']);
 const LIST_ITEM_RE = /^(\s*)([-*•—]|(?:\d+|[а-яёa-z])[\.\)])\s+(.*)$/i;
@@ -19,37 +24,80 @@ export function lintDocument(markdown: string, parseResult: ParseResult): LintMe
 
   let inFence = false;
   let inTable = false;
+  let tableInQuotes = false;
+  let tableDelimiter: CsvDelimiter = ',';
+  let fenceOpener: 'appendix' | 'other' | null = null;
+  let fenceClosedAhead = false;
+  let tableCounter = 0;
   let lastHeadingLevel = 0;
+
+  // Valid close means the first exact `:::` comes before any new opener.
+  const hasValidCloseAhead = (fromIdx: number): boolean => {
+    let closeIdx = -1;
+    let openerIdx = -1;
+    for (let i = fromIdx + 1; i < lines.length; i++) {
+      const trimmed = lines[i].trim();
+      if (closeIdx === -1 && trimmed === ':::') closeIdx = i;
+      if (openerIdx === -1 && isFenceOpener(trimmed)) openerIdx = i;
+      if (closeIdx !== -1 && openerIdx !== -1) break;
+    }
+    return closeIdx !== -1 && (openerIdx === -1 || closeIdx < openerIdx);
+  };
 
   for (let idx = 0; idx < lines.length; idx++) {
     const rawLine = lines[idx];
     const line = rawLine.trim();
 
-    if (line.startsWith(':::')) {
-      const hasClose = lines.slice(idx + 1).some((l) => l.trim().startsWith(':::'));
-      if (line.startsWith(':::table')) {
-        inFence = hasClose;
-        inTable = hasClose;
-        if (/title=["'][^"']+\.["']/.test(line)) {
-          errors.push({
-            id: `err_tab_raw_dot_${idx}`,
-            line: idx + 1,
-            severity: 'error',
-            category: 'tables',
-            title: 'Точка в названии таблицы',
-            message: 'По СТО 02068410-004-2018 п. 6.2.4 точка в конце названия таблицы не ставится.',
-            ruleCode: 'STO-6.2.4',
-          });
-        }
-      } else if (!line.startsWith(':::toc')) {
-        inFence = inFence ? false : hasClose;
-        if (!inFence) inTable = false;
-      }
+    if (line === ':::') {
+      inFence = false;
+      inTable = false;
+      tableInQuotes = false;
+      fenceOpener = null;
+      fenceClosedAhead = false;
       continue;
     }
 
+    // A new opener terminates an unterminated outer block. Check it BEFORE
+    // table-row parsing so `:::bib` is not treated as CSV data.
+    if ((inFence || inTable) && isFenceOpener(line)) {
+      inFence = false;
+      inTable = false;
+      tableInQuotes = false;
+      fenceOpener = null;
+      fenceClosedAhead = false;
+    }
+
+    // Without a valid closing fence a `#` line means the table/bib block is
+    // unterminated: stop it and lint the line as a normal heading. With a valid
+    // close it is regular content (e.g. a table comment-title). Appendix keeps
+    // headings in both cases.
+    if (
+      (inFence || inTable) &&
+      line.startsWith('#') &&
+      fenceOpener !== 'appendix' &&
+      !fenceClosedAhead
+    ) {
+      inFence = false;
+      inTable = false;
+      tableInQuotes = false;
+      fenceOpener = null;
+      fenceClosedAhead = false;
+    }
+
     if (inTable && line) {
-      const cells = parseCsvRow(rawLine);
+      if (tableInQuotes) {
+        tableInQuotes = advanceQuoteState(rawLine, true, tableDelimiter);
+        continue;
+      }
+
+      // An opening quoted field may contain empty-looking separators before the
+      // quote; do not report those as empty table cells.
+      if (advanceQuoteState(rawLine, false, tableDelimiter)) {
+        tableInQuotes = true;
+        continue;
+      }
+
+      const cells = parseCsvRow(rawLine, tableDelimiter);
       if (cells.some((c) => c === '')) {
         errors.push({
           id: `err_tab_empty_${idx}`,
@@ -61,10 +109,77 @@ export function lintDocument(markdown: string, parseResult: ParseResult): LintMe
           ruleCode: 'STO-6.2.7',
         });
       }
+      tableInQuotes = false;
       continue;
     }
 
     if (inFence) continue;
+
+    if (line.startsWith(':::table')) {
+      const hasClose = hasValidCloseAhead(idx);
+      inFence = hasClose;
+      inTable = hasClose;
+      tableInQuotes = false;
+      fenceClosedAhead = hasClose;
+      fenceOpener = hasClose ? 'other' : null;
+      tableCounter++;
+      tableDelimiter = detectCsvDelimiter(lines.slice(idx + 1, idx + 6).join('\n'));
+
+      if (/title=["'][^"']+\.["']/.test(line)) {
+        errors.push({
+          id: `err_tab_raw_dot_${idx}`,
+          line: idx + 1,
+          severity: 'error',
+          category: 'tables',
+          title: 'Точка в названии таблицы',
+          message: 'По СТО 02068410-004-2018 п. 6.2.4 точка в конце названия таблицы не ставится.',
+          ruleCode: 'STO-6.2.4',
+        });
+      }
+
+      const titleMatch = line.match(/title\s*=\s*["']([^"']*)["']/i);
+      const hasTitleAttr = !!titleMatch && titleMatch[1].trim().length > 0;
+      if (!hasTitleAttr) {
+        const firstInner = lines
+          .slice(idx + 1)
+          .find((l) => l.trim() && l.trim() !== ':::');
+        const hasCommentTitle =
+          !!firstInner &&
+          (firstInner.trim().startsWith('#') || firstInner.trim().startsWith('//'));
+        if (!hasCommentTitle) {
+          errors.push({
+            id: `err_tab_no_title_${idx}`,
+            line: idx + 1,
+            severity: 'warning',
+            category: 'tables',
+            title: `Таблица ${tableCounter} без названия`,
+            message:
+              'По СТО п. 6.2.4 таблица должна иметь название. Добавьте title="..." в заголовок :::table.',
+            ruleCode: 'STO-6.2.4',
+          });
+        }
+      }
+      continue;
+    }
+
+    if (line.startsWith(':::toc')) {
+      fenceOpener = null;
+      fenceClosedAhead = false;
+      continue;
+    }
+
+    if (line.startsWith(':::')) {
+      inFence = hasValidCloseAhead(idx);
+      inTable = false;
+      tableInQuotes = false;
+      fenceClosedAhead = inFence;
+      fenceOpener = inFence
+        ? line.startsWith(':::appendix')
+          ? 'appendix'
+          : 'other'
+        : null;
+      continue;
+    }
 
     // 1. Headings (STO 4.1.2, 4.1.5, 4.1.7)
     if (line.startsWith('#')) {

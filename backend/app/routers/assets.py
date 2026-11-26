@@ -1,14 +1,15 @@
 """Project asset upload and protected delivery endpoints (images & 1-page .docx title pages)."""
 
+import asyncio
 import io
-import re
+import logging
 import uuid
 from pathlib import Path
 
 import mammoth
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
-from PIL import Image, UnidentifiedImageError
+from pypdf import PdfReader
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,7 +19,14 @@ from app.models import ProjectAsset, User
 from app.routers.projects import get_owned_project
 from app.schemas import MessageResponse, ProjectAssetOut
 from app.security import get_current_user
+from app.services.docx_builder import convert_docx_bytes_to_pdf_bytes
+from app.services.docx_inspect import estimate_docx_pages as _estimate_docx_pages
 from app.services.html_sanitizer import sanitize_html
+from app.services.image_format import (
+    UnsupportedImageFormat,
+    detect_raster_mime,
+    normalize_image_filename,
+)
 from app.services.storage import (
     build_asset_rel_path,
     delete_file_safe,
@@ -26,14 +34,11 @@ from app.services.storage import (
     sanitize_filename,
     save_bytes,
 )
+from app.services.svg_sanitizer import SvgValidationError, sanitize_svg_bytes
 
 router = APIRouter(tags=["Assets"])
 settings = get_settings()
-
-_UNSAFE_SVG_RE = re.compile(
-    r"<\s*(script|foreignObject|iframe|object|embed)\b|javascript\s*:|\bon[a-z]+\s*=",
-    re.IGNORECASE,
-)
+logger = logging.getLogger("sniudoc")
 
 ALLOWED_IMAGE_MIMES = {
     "image/png": "png",
@@ -76,59 +81,76 @@ async def upload_project_image(
         )
 
     ext = ALLOWED_IMAGE_MIMES[mime]
-    if mime == "image/svg+xml":
+    is_svg = mime == "image/svg+xml"
+    if is_svg:
         try:
-            svg_text = content.decode("utf-8")
-        except UnicodeDecodeError:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Некорректная кодировка SVG-файла.",
-            )
-        if "<svg" not in svg_text.lower() or _UNSAFE_SVG_RE.search(svg_text):
+            # Store only the canonical allowlisted document, never the raw upload.
+            content = sanitize_svg_bytes(content, max_bytes=settings.MAX_ASSET_SIZE_BYTES)
+        except SvgValidationError as exc:
+            logger.info("SVG upload rejected: %s", exc)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="SVG содержит небезопасные или некорректные элементы.",
             )
     else:
+        # The declared Content-Type is only a hint: the actual bytes are the
+        # source of truth for the stored extension and MIME type.
         try:
-            with Image.open(io.BytesIO(content)) as img:
-                img.verify()
-                detected_fmt = (img.format or "").upper()
-            if detected_fmt not in ("PNG", "JPEG", "WEBP"):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Файл не является корректным изображением PNG, JPG или WebP.",
-                )
-        except HTTPException:
-            raise
-        except (UnidentifiedImageError, Exception):
+            ext, detected_mime = detect_raster_mime(content)
+        except UnsupportedImageFormat:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Файл не является корректным изображением PNG, JPG или WebP.",
+            )
+        except Exception:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Файл изображения повреждён или имеет недопустимый формат.",
             )
+        if detected_mime != mime:
+            logger.info(
+                "Image Content-Type %s does not match detected format %s; using detected",
+                mime,
+                detected_mime,
+            )
+        mime = detected_mime
 
     asset_id = uuid.uuid4()
     rel_path = build_asset_rel_path(current_user.id, project.id, asset_id, ext)
-    save_bytes(rel_path, content)
+    try:
+        save_bytes(rel_path, content)
+    except Exception:
+        delete_file_safe(rel_path)
+        raise
 
     clean_caption = (caption or "").strip().rstrip(".")
     if not clean_caption:
         stem = Path(file.filename or "Иллюстрация").stem.replace("_", " ").replace("-", " ").strip()
         clean_caption = stem.capitalize() if stem else "Иллюстрационный материал"
+    clean_caption = clean_caption.strip()[:255]
+
+    original_name = file.filename or f"image.{ext}"
+    if not is_svg:
+        original_name = normalize_image_filename(original_name, ext)
 
     asset = ProjectAsset(
         id=asset_id,
         project_id=project.id,
         owner_id=current_user.id,
         asset_type="image",
-        original_filename=sanitize_filename(file.filename or f"image.{ext}"),
+        original_filename=sanitize_filename(original_name),
         mime_type=mime,
         size_bytes=len(content),
         storage_path=rel_path,
         caption=clean_caption,
     )
-    db.add(asset)
-    await db.commit()
+    try:
+        db.add(asset)
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        delete_file_safe(rel_path)
+        raise
     await db.refresh(asset)
     return ProjectAssetOut.model_validate(asset)
 
@@ -162,29 +184,70 @@ async def upload_title_docx(
             detail="Размер файла превышает 15 МБ.",
         )
 
+    def _count_pdf_pages(pdf_bytes: bytes) -> int:
+        return len(PdfReader(io.BytesIO(pdf_bytes)).pages)
+
+    page_count_approximate = False
+    try:
+        title_pdf = await convert_docx_bytes_to_pdf_bytes(content)
+        page_count = await asyncio.to_thread(_count_pdf_pages, title_pdf)
+    except Exception:
+        # LibreOffice is unavailable or failed: fall back to a structural
+        # estimate so local development works without it. The estimate may
+        # overcount pages, which only makes the one-page check stricter.
+        logger.warning(
+            "LibreOffice page check failed for uploaded title .docx; "
+            "falling back to structural page estimate",
+            exc_info=True,
+        )
+        try:
+            page_count = await asyncio.to_thread(_estimate_docx_pages, content)
+            page_count_approximate = True
+            logger.info("Title .docx page count estimated structurally: %s", page_count)
+        except Exception:
+            logger.exception("Structural page estimation failed for uploaded title .docx")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Не удалось прочитать .docx файл. Проверьте формат.",
+            )
+
+    if page_count < 1 or page_count > settings.MAX_TITLE_DOCX_PAGES:
+        approximate_suffix = " (приблизительно)" if page_count_approximate else ""
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Титульный лист должен содержать не более {settings.MAX_TITLE_DOCX_PAGES} страниц "
+                f"(обнаружено {page_count}{approximate_suffix})."
+            ),
+        )
+
     try:
         html_res = mammoth.convert_to_html(io.BytesIO(content))
         html_preview = sanitize_html(html_res.value)
-    except Exception as exc:
+    except Exception:
+        logger.exception("Failed to read uploaded title .docx with mammoth")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Не удалось прочитать .docx файл: {exc}",
+            detail="Не удалось прочитать .docx файл. Проверьте формат.",
         )
 
-    # Remove previous title_docx assets for this project
     old_res = await db.execute(
         select(ProjectAsset).where(
             ProjectAsset.project_id == project.id,
             ProjectAsset.asset_type == "title_docx",
         )
     )
-    for old_asset in old_res.scalars().all():
-        delete_file_safe(old_asset.storage_path)
-        await db.delete(old_asset)
+    old_assets = list(old_res.scalars().all())
+    old_paths = [old_asset.storage_path for old_asset in old_assets]
 
+    # Save the new file first so a failed save/commit never destroys the previous title.
     asset_id = uuid.uuid4()
     rel_path = build_asset_rel_path(current_user.id, project.id, asset_id, "docx")
-    save_bytes(rel_path, content)
+    try:
+        save_bytes(rel_path, content)
+    except Exception:
+        delete_file_safe(rel_path)
+        raise
 
     asset = ProjectAsset(
         id=asset_id,
@@ -198,17 +261,28 @@ async def upload_title_docx(
         caption="Загруженный титульный лист",
         html_preview=html_preview,
     )
-    db.add(asset)
+    try:
+        db.add(asset)
+        for old_asset in old_assets:
+            await db.delete(old_asset)
 
-    cfg = dict(project.title_page_config or {})
-    cfg["useUploadedDocx"] = True
-    cfg["uploadedFileName"] = asset.original_filename
-    cfg["uploadedHtmlPreview"] = html_preview
-    cfg["uploadedAssetId"] = str(asset_id)
-    project.title_page_config = cfg
-    project.use_uploaded_title = True
+        cfg = dict(project.title_page_config or {})
+        cfg["useUploadedDocx"] = True
+        cfg["uploadedFileName"] = asset.original_filename
+        cfg["uploadedHtmlPreview"] = html_preview
+        cfg["uploadedAssetId"] = str(asset_id)
+        project.title_page_config = cfg
+        project.use_uploaded_title = True
 
-    await db.commit()
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        delete_file_safe(rel_path)
+        raise
+
+    for old_path in old_paths:
+        delete_file_safe(old_path)
+
     await db.refresh(asset)
     return ProjectAssetOut.model_validate(asset)
 

@@ -1,0 +1,131 @@
+"""Unit tests for the STO structure linter (stdlib only)."""
+
+from __future__ import annotations
+
+import unittest
+
+from app.services.sto_linter import autofix_markdown, lint_markdown
+
+
+def _issues(markdown: str) -> list[dict]:
+    return lint_markdown(markdown)
+
+
+def _has(issues: list[dict], *, severity: str | None = None, rule: str | None = None) -> bool:
+    for issue in issues:
+        if severity and issue.get("severity") != severity:
+            continue
+        if rule and issue.get("ruleCode") != rule:
+            continue
+        return True
+    return False
+
+
+class HeadingsLintTests(unittest.TestCase):
+    def test_trailing_dot_in_heading_is_error(self) -> None:
+        issues = _issues("# Введение.\n")
+        self.assertTrue(_has(issues, severity="error", rule="STO-4.1.5"))
+
+    def test_lowercase_structural_heading_is_warning(self) -> None:
+        issues = _issues("# Введение\n")
+        self.assertTrue(_has(issues, severity="warning", rule="STO-4.1.2"))
+
+    def test_uppercase_structural_heading_is_clean(self) -> None:
+        issues = _issues("# ВВЕДЕНИЕ\n")
+        self.assertFalse(_has(issues, severity="warning", rule="STO-4.1.2"))
+        self.assertFalse(_has(issues, severity="error", rule="STO-4.1.5"))
+
+    def test_heading_level_skip_is_warning(self) -> None:
+        issues = _issues("# РАЗДЕЛ\n\n### Пункт\n")
+        self.assertTrue(_has(issues, severity="warning", rule="STO-4.1.7"))
+
+
+class ListsLintTests(unittest.TestCase):
+    def test_forbidden_alpha_marker_is_error(self) -> None:
+        issues = _issues("Перечень:\nо) пункт;\n")
+        self.assertTrue(_has(issues, severity="error", rule="STO-4.1.10"))
+
+    def test_allowed_alpha_marker_is_clean(self) -> None:
+        issues = _issues("Перечень:\nб) пункт.\n")
+        self.assertFalse(_has(issues, severity="error", rule="STO-4.1.10"))
+
+    def test_missing_colon_before_list_is_warning(self) -> None:
+        issues = _issues("Вводный текст\n- пункт;\n- второй.\n")
+        self.assertTrue(_has(issues, severity="warning", rule="STO-4.1.10"))
+        # The warning must point at the intro line (line 1).
+        colon = next(i for i in issues if "двоеточие" in i["title"].lower())
+        self.assertEqual(colon["line"], 1)
+
+
+class TableLintTests(unittest.TestCase):
+    def test_empty_csv_cell_is_info(self) -> None:
+        markdown = ":::table [title=\"Т\"]\nA, B\n1, \n:::\n"
+        issues = _issues(markdown)
+        self.assertTrue(_has(issues, severity="info", rule="STO-6.2.7"))
+
+    def test_trailing_dot_in_table_title_is_error(self) -> None:
+        markdown = ":::table [title=\"Название.\"]\nA, B\n1, 2\n:::\n"
+        issues = _issues(markdown)
+        self.assertTrue(_has(issues, severity="error", rule="STO-6.2.4"))
+
+    def test_table_without_title_is_warning(self) -> None:
+        markdown = ":::table\nA, B\n1, 2\n:::\n"
+        issues = _issues(markdown)
+        self.assertTrue(_has(issues, severity="warning", rule="STO-6.2.4"))
+        self.assertTrue(any("без названия" in i["title"].lower() for i in issues))
+
+    def test_semicolon_table_empty_cell_is_info(self) -> None:
+        markdown = ":::table [title=\"Т\"]\nA; B\n1; \n:::\n"
+        issues = _issues(markdown)
+        self.assertTrue(_has(issues, severity="info", rule="STO-6.2.7"))
+
+
+class FigureLintTests(unittest.TestCase):
+    def test_figure_without_caption_is_error(self) -> None:
+        issues = _issues("![](data:image/png;base64,AAA)\n")
+        self.assertTrue(_has(issues, severity="error", rule="STO-6.1.8"))
+
+    def test_figure_caption_with_dot_is_error(self) -> None:
+        issues = _issues("![Схема.](data:image/png;base64,AAA)\n")
+        self.assertTrue(_has(issues, severity="error", rule="STO-6.1.8"))
+
+
+class AutofixTests(unittest.TestCase):
+    def test_heading_trailing_dot_is_removed(self) -> None:
+        fixed, changes = autofix_markdown("# Введение.\n")
+        self.assertEqual(fixed.strip(), "# ВВЕДЕНИЕ")
+        self.assertGreater(changes, 0)
+
+    def test_list_items_receive_semicolon_and_final_dot(self) -> None:
+        fixed, _ = autofix_markdown("Перечень:\n- пункт\n- второй\n")
+        self.assertIn("- пункт;", fixed)
+        self.assertIn("- второй.", fixed)
+
+    def test_acronyms_keep_their_case(self) -> None:
+        fixed, _ = autofix_markdown("Перечень:\n- DOCX это формат;\n- СТО это стандарт.\n")
+        self.assertIn("- DOCX это формат;", fixed)
+        self.assertIn("- СТО это стандарт.", fixed)
+
+    def test_proper_noun_with_dash_is_not_lowercased(self) -> None:
+        fixed, _ = autofix_markdown("Перечень:\n- Москва — столица;\n- Самара — город.\n")
+        self.assertIn("Москва — столица;", fixed)
+        self.assertIn("Самара — город.", fixed)
+
+    def test_forbidden_alpha_markers_are_not_replaced_automatically(self) -> None:
+        fixed, _ = autofix_markdown("Перечень:\nо) пункт;\nз) второй.\n")
+        self.assertIn("о) пункт;", fixed)
+        self.assertIn("з) второй.", fixed)
+
+    def test_table_title_trailing_dot_is_removed(self) -> None:
+        fixed, _ = autofix_markdown(
+            ":::table [title=\"Название.\"]\nA, B\n1, 2\n:::\n"
+        )
+        self.assertIn('title="Название"', fixed)
+
+    def test_empty_cells_are_filled_with_dash(self) -> None:
+        fixed, _ = autofix_markdown(":::table [title=\"Т\"]\nA, B\n1, \n:::\n")
+        self.assertIn("1, -", fixed)
+
+
+if __name__ == "__main__":
+    unittest.main()

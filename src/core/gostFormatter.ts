@@ -1,17 +1,33 @@
-import { formatCsvRow, parseCsvRow } from './csvTableParser';
-import { STRUCTURAL_HEADINGS } from './parser';
+import {
+  advanceQuoteState,
+  detectCsvDelimiter,
+  formatCsvRow,
+  parseCsvRow,
+  type CsvDelimiter,
+} from './csvTableParser';
+import { STRUCTURAL_HEADINGS, isFenceOpener } from './parser';
 
 const LIST_ITEM_RE = /^(\s*)([-*•—]|(?:\d+|[а-яёa-z])[\.\)])\s+(.*)$/i;
-const FORBIDDEN_RU_LETTER_MAP: Record<string, string> = {
-  ё: 'ж',
-  з: 'и',
-  й: 'к',
-  о: 'п',
-  ч: 'ш',
-  ь: 'э',
-  ы: 'э',
-  ъ: 'э',
-};
+
+/**
+ * Conservative list of sentence-starting words that are safe to lowercase in
+ * list items. Matches the backend autofix policy; proper nouns ("Москва") and
+ * abbreviations ("ГОСТ", "РФ") are never touched.
+ */
+const SAFE_FIRST_WORDS = new Set<string>([
+  'это', 'этот', 'эта', 'эти', 'данный', 'данная', 'данное', 'данные',
+  'первый', 'первая', 'первое', 'первые', 'второй', 'вторая', 'второе',
+  'третий', 'основной', 'основная', 'основное', 'основные', 'необходимо',
+  'следует', 'например', 'также', 'при', 'для', 'в', 'во', 'на', 'из',
+  'по', 'с', 'со', 'к', 'ко', 'о', 'об', 'от', 'до', 'за', 'под', 'над',
+  'без', 'через', 'между', 'перед', 'после', 'что', 'чтобы', 'который',
+  'которая', 'которое', 'которые', 'если', 'когда', 'где', 'как', 'все',
+  'каждый', 'каждая', 'каждое', 'любой', 'любая', 'любое', 'можно',
+  'нужно', 'является', 'являются', 'такой', 'такая', 'такое', 'такие',
+  'один', 'одна', 'одно', 'два', 'две', 'три', 'так', 'то', 'но', 'или',
+  'либо', 'и', 'а', 'у', 'их', 'его', 'ее', 'её', 'они', 'он', 'она',
+  'оно', 'мы', 'вы', 'важно', 'кроме', 'согласно', 'ввиду', 'вследствие',
+]);
 
 function indentLen(raw: string): number {
   return raw.replace(/\t/g, '  ').length;
@@ -19,6 +35,20 @@ function indentLen(raw: string): number {
 
 function startsWithAcronym(text: string): boolean {
   return /^[А-ЯЁA-Z]{2,}/.test(text);
+}
+
+function shouldLowercaseFirstWord(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || startsWithAcronym(trimmed)) return false;
+
+  const match = trimmed.match(/^([А-ЯЁA-Z][а-яёa-z-]*)/);
+  if (!match) return false;
+
+  const word = match[1];
+  // Never lowercase a single-letter initial such as "В.И. Ленин".
+  if (word.length === 1 && trimmed.slice(word.length).startsWith('.')) return false;
+
+  return SAFE_FIRST_WORDS.has(word.toLowerCase());
 }
 
 /**
@@ -34,15 +64,103 @@ export function autoFixDocumentMarkdown(markdown: string): {
 
   let inFence = false;
   let inTable = false;
+  let tableInQuotes = false;
+  let tableDelimiter: CsvDelimiter = ',';
+  let fenceOpener: 'appendix' | 'other' | null = null;
+  let fenceClosedAhead = false;
+
+  // Valid close means the first exact `:::` comes before any new opener.
+  const hasValidCloseAhead = (fromIdx: number): boolean => {
+    let closeIdx = -1;
+    let openerIdx = -1;
+    for (let i = fromIdx + 1; i < lines.length; i++) {
+      const trimmed = lines[i].trim();
+      if (closeIdx === -1 && trimmed === ':::') closeIdx = i;
+      if (openerIdx === -1 && isFenceOpener(trimmed)) openerIdx = i;
+      if (closeIdx !== -1 && openerIdx !== -1) break;
+    }
+    return closeIdx !== -1 && (openerIdx === -1 || closeIdx < openerIdx);
+  };
 
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i];
     const trimmed = line.trim();
 
+    if (trimmed === ':::') {
+      inFence = false;
+      inTable = false;
+      tableInQuotes = false;
+      fenceOpener = null;
+      fenceClosedAhead = false;
+      resultLines.push(line);
+      continue;
+    }
+
+    // A new opener terminates an unterminated outer block. Check it BEFORE
+    // table-row formatting so `:::bib` is never rewritten as a CSV row.
+    if ((inFence || inTable) && isFenceOpener(trimmed)) {
+      inFence = false;
+      inTable = false;
+      tableInQuotes = false;
+      fenceOpener = null;
+      fenceClosedAhead = false;
+    }
+
+    // Without a valid closing fence a `#` line means the table/bib block is
+    // unterminated: stop it and format the line as a normal heading. With a
+    // valid close it is regular content. Appendix keeps headings in both cases.
+    if (
+      (inFence || inTable) &&
+      trimmed.startsWith('#') &&
+      fenceOpener !== 'appendix' &&
+      !fenceClosedAhead
+    ) {
+      inFence = false;
+      inTable = false;
+      tableInQuotes = false;
+      fenceOpener = null;
+      fenceClosedAhead = false;
+    }
+
+    if (inTable && trimmed) {
+      if (tableInQuotes) {
+        tableInQuotes = advanceQuoteState(line, true, tableDelimiter);
+        resultLines.push(line);
+        continue;
+      }
+
+      // Do not rewrite the opening line of a multi-line quoted cell: a leading
+      // empty field there is part of the data, not an error to autofix.
+      if (advanceQuoteState(line, false, tableDelimiter)) {
+        tableInQuotes = true;
+        resultLines.push(line);
+        continue;
+      }
+
+      const cells = parseCsvRow(line, tableDelimiter);
+      if (cells.some((c) => c === '')) {
+        line = formatCsvRow(cells.map((c) => (c === '' ? '-' : c)), tableDelimiter);
+        changesCount++;
+      }
+      tableInQuotes = false;
+      resultLines.push(line);
+      continue;
+    }
+
+    if (inFence) {
+      resultLines.push(line);
+      continue;
+    }
+
     if (trimmed.startsWith(':::table')) {
-      const hasClose = lines.slice(i + 1).some((l) => l.trim().startsWith(':::'));
+      const hasClose = hasValidCloseAhead(i);
       inFence = hasClose;
       inTable = hasClose;
+      tableInQuotes = false;
+      fenceClosedAhead = hasClose;
+      fenceOpener = hasClose ? 'other' : null;
+      tableDelimiter = detectCsvDelimiter(lines.slice(i + 1, i + 6).join('\n'));
+
       if (line.includes('title=')) {
         line = line.replace(/title=["']([^"']+)["']/i, (_, title: string) => {
           if (title.endsWith('.')) {
@@ -56,25 +174,23 @@ export function autoFixDocumentMarkdown(markdown: string): {
       continue;
     }
 
-    if (trimmed.startsWith(':::') && !trimmed.startsWith(':::toc')) {
-      const hasClose = lines.slice(i + 1).some((l) => l.trim().startsWith(':::'));
-      inFence = inFence ? false : hasClose;
-      if (!inFence) inTable = false;
+    if (trimmed.startsWith(':::toc')) {
+      fenceOpener = null;
+      fenceClosedAhead = false;
       resultLines.push(line);
       continue;
     }
 
-    if (inTable && trimmed) {
-      const cells = parseCsvRow(line);
-      if (cells.some((c) => c === '')) {
-        line = formatCsvRow(cells.map((c) => (c === '' ? '-' : c)));
-        changesCount++;
-      }
-      resultLines.push(line);
-      continue;
-    }
-
-    if (inFence) {
+    if (trimmed.startsWith(':::')) {
+      inFence = hasValidCloseAhead(i);
+      inTable = false;
+      tableInQuotes = false;
+      fenceClosedAhead = inFence;
+      fenceOpener = inFence
+        ? trimmed.startsWith(':::appendix')
+          ? 'appendix'
+          : 'other'
+        : null;
       resultLines.push(line);
       continue;
     }
@@ -134,24 +250,20 @@ export function autoFixDocumentMarkdown(markdown: string): {
         }
       }
 
-      const alphaMatch = marker.match(/^([а-яё])\)$/i);
-      if (alphaMatch && FORBIDDEN_RU_LETTER_MAP[alphaMatch[1].toLowerCase()]) {
-        const repl = FORBIDDEN_RU_LETTER_MAP[alphaMatch[1].toLowerCase()];
-        marker = `${alphaMatch[1] === alphaMatch[1].toUpperCase() ? repl.toUpperCase() : repl})`;
-        changesCount++;
-      }
+      // Forbidden letters (ё, з, й, о, ч, ь, ы, ъ) are reported by the linter only:
+      // silently renaming a list marker can break references to it.
 
       if (['*', '•', '—'].includes(marker)) {
         marker = '-';
         changesCount++;
       }
 
-      if ((marker === '-' || marker.endsWith(')')) && !startsWithAcronym(itemText)) {
-        const firstChar = itemText.charAt(0);
-        if (firstChar && /[А-ЯЁA-Z]/.test(firstChar)) {
-          itemText = firstChar.toLowerCase() + itemText.slice(1);
-          changesCount++;
-        }
+      if (
+        (marker === '-' || marker.endsWith(')')) &&
+        shouldLowercaseFirstWord(itemText)
+      ) {
+        itemText = itemText.charAt(0).toLowerCase() + itemText.slice(1);
+        changesCount++;
       }
 
       let nxtIdx = i + 1;

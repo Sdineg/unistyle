@@ -53,6 +53,8 @@ export interface TableBlock {
   fontSizePt?: number;
   columnsConfig?: TableColumnConfig[];
   rawCsv?: string;
+  /** True only when an explicit title="..." attribute was provided. */
+  titleExplicit?: boolean;
   id: string;
 }
 
@@ -105,6 +107,8 @@ export interface BibSource {
 export interface BibliographyBlock {
   type: 'bibliography';
   sources: BibSource[];
+  /** True when a structural "СПИСОК ..." heading already opened the page. */
+  headingAlreadyRendered?: boolean;
 }
 
 export interface TocBlock {

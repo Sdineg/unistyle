@@ -9,10 +9,15 @@ COPY src ./src
 
 RUN npm run build
 
-FROM nginx:1.27-alpine
+# Unprivileged nginx: runs as UID 101 (user nginx), no root, listens on 8080.
+FROM nginxinc/nginx-unprivileged:1.27-alpine
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 
-EXPOSE 80
+# The base image already runs as UID 101; keep it explicit for audits.
+USER 101
+
+EXPOSE 8080
+
 CMD ["nginx", "-g", "daemon off;"]

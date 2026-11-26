@@ -11,6 +11,7 @@ import {
   LogIn,
 } from 'lucide-react';
 import { saveAs } from 'file-saver';
+import { stripEmbeddedImageSources } from '../../core/markdownCleanup';
 
 interface ExportModalProps {
   isOpen: boolean;
@@ -44,10 +45,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   };
 
   const handleClientCleanMarkdown = () => {
-    const clean = markdown.replace(
-      /!\[(.*?)\]\(data:image\/[^;]+;base64,[^)]+\)/g,
-      '![$1](./images/illustration.png)'
-    );
+    const clean = stripEmbeddedImageSources(markdown);
     const blob = new Blob([clean], { type: 'text/markdown;charset=utf-8' });
     saveAs(blob, 'document-sto-sgau-clean.md');
     onClose();

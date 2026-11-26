@@ -33,17 +33,71 @@ _IMG_RE = re.compile(r"^!\[([^\]]*)\]\((.+)\)$")
 _CITE_RE = re.compile(r"\[@([a-zA-Z0-9_-]+)\]")
 
 
-def _collect_fenced_lines(raw_lines: list[str], start_idx: int) -> tuple[list[str], int, bool]:
-    """Collect lines of a :::...::: block safely without swallowing headings when unclosed."""
-    has_closing = any(raw_lines[j].strip().startswith(":::") for j in range(start_idx + 1, len(raw_lines)))
+def detect_csv_delimiter(sample: str) -> str:
+    """Detect ',' or ';' CSV delimiter; fall back to the more frequent one."""
+    text = sample.strip("\n")
+    if not text.strip():
+        return ","
+    try:
+        return csv.Sniffer().sniff(text, delimiters=",;").delimiter
+    except csv.Error:
+        pass
+    first_line = text.splitlines()[0] if text.splitlines() else text
+    return ";" if first_line.count(";") > first_line.count(",") else ","
+
+
+_FENCE_OPENERS = (
+    ":::table",
+    ":::bib",
+    ":::bibliography",
+    ":::appendix",
+    ":::toc",
+)
+
+
+def _is_fence_opener(line: str) -> bool:
+    return line.startswith(_FENCE_OPENERS)
+
+
+def _collect_fenced_lines(
+    raw_lines: list[str],
+    start_idx: int,
+) -> tuple[list[str], int, bool]:
+    """Collect lines of a ``:::...:::`` block.
+
+    Only a line that is exactly ``:::`` closes a block. A new opening fence
+    before that closure means the current block is unclosed, so collection
+    stops at the opener and the opener is left for the main parser.
+
+    A ``#`` line is valid block content (tables may start a row with ``#``,
+    appendices may contain headings) when a closing fence exists before any
+    new opener. If the block has no such valid closure, a ``#`` line starts
+    a document heading and collection stops so the heading is not swallowed.
+    """
+    close_idx = next(
+        (j for j in range(start_idx + 1, len(raw_lines)) if raw_lines[j].strip() == ":::"),
+        None,
+    )
+    opener_idx = next(
+        (j for j in range(start_idx + 1, len(raw_lines)) if _is_fence_opener(raw_lines[j].strip())),
+        None,
+    )
+    validly_closed = close_idx is not None and (opener_idx is None or close_idx < opener_idx)
+
     collected: list[str] = []
     i = start_idx + 1
     while i < len(raw_lines):
         stripped = raw_lines[i].strip()
-        if stripped.startswith(":::"):
+
+        if stripped == ":::":
             return collected, i + 1, True
-        if not has_closing and stripped.startswith("#"):
+
+        if _is_fence_opener(stripped):
             return collected, i, False
+
+        if stripped.startswith("#") and not validly_closed:
+            return collected, i, False
+
         collected.append(raw_lines[i])
         i += 1
     return collected, i, False
@@ -315,13 +369,22 @@ def _parse_bib_block(content: str) -> list[BibEntry]:
     return sources
 
 
+def format_table_caption(table_number: int, title: str, title_explicit: bool) -> str:
+    """Render a table caption without duplicating the generated placeholder title."""
+    clean_title = (title or "").strip()
+    if title_explicit and clean_title:
+        return f"Таблица {table_number} – {clean_title}"
+    return f"Таблица {table_number}"
+
+
 def _parse_table_block(block_lines: list[str], table_number: int) -> dict[str, Any]:
     header_line = block_lines[0].strip()
     title_m = re.search(r'title=["\']([^"\']*)["\']', header_line, re.IGNORECASE)
     widths_m = re.search(r'widths=["\']([^"\']*)["\']', header_line, re.IGNORECASE)
     size_m = re.search(r'size=["\']?(\d+)["\']?', header_line, re.IGNORECASE)
 
-    title = title_m.group(1).strip() if title_m else f"Таблица {table_number}"
+    title_explicit = bool(title_m and title_m.group(1).strip())
+    title = title_m.group(1).strip() if title_explicit else f"Таблица {table_number}"
     font_size = int(size_m.group(1)) if size_m else 12
     font_size = max(10, min(14, font_size))
 
@@ -334,8 +397,39 @@ def _parse_table_block(block_lines: list[str], table_number: int) -> dict[str, A
             except ValueError:
                 pass
 
-    csv_lines = [l for l in block_lines[1:] if l.strip() and not l.strip().startswith(":::")]
-    reader = csv.reader(io.StringIO("\n".join(csv_lines)), skipinitialspace=True)
+    # Keep internal blank lines so csv.reader can parse quoted multi-line fields;
+    # only the trailing closing fence marker is removed.
+    csv_lines = list(block_lines[1:])
+    if csv_lines and csv_lines[-1].strip() == ":::":
+        csv_lines = csv_lines[:-1]
+
+    # Frontend-compatible comment title: the first non-empty CSV line may be
+    # ``# Название`` or ``// Название`` when no ``title=`` attribute is present.
+    # A line containing a CSV delimiter is a real table row (e.g. a ``#`` cell).
+    if not title_explicit:
+        for csv_idx, raw_csv_line in enumerate(csv_lines):
+            candidate = raw_csv_line.strip()
+            if not candidate:
+                continue
+            if (
+                (candidate.startswith("#") or candidate.startswith("//"))
+                and "," not in candidate
+                and ";" not in candidate
+            ):
+                comment_title = (
+                    candidate[2:].strip()
+                    if candidate.startswith("//")
+                    else candidate.lstrip("#").strip()
+                )
+                if comment_title:
+                    title = comment_title
+                    title_explicit = True
+                    del csv_lines[csv_idx]
+            break
+
+    csv_text = "\n".join(csv_lines)
+    delimiter = detect_csv_delimiter(csv_text)
+    reader = csv.reader(io.StringIO(csv_text), delimiter=delimiter, skipinitialspace=True)
     parsed_rows = [[cell.strip() for cell in row] for row in reader if any(c.strip() for c in row)]
 
     headers = parsed_rows[0] if parsed_rows else []
@@ -355,6 +449,7 @@ def _parse_table_block(block_lines: list[str], table_number: int) -> dict[str, A
         "type": "table",
         "table_number": table_number,
         "title": title,
+        "title_explicit": title_explicit,
         "headers": headers,
         "rows": normalized_rows,
         "font_size_pt": font_size,
@@ -383,6 +478,11 @@ def parse_markdown_to_sto(markdown: str) -> ParsedDocument:
             i += 1
             continue
 
+        # Stray closing fence (e.g. left over from a truncated block) is ignored.
+        if line == ":::":
+            i += 1
+            continue
+
         # 1. Table block :::table ... :::
         if line.startswith(":::table"):
             inner_lines, next_i, has_close = _collect_fenced_lines(raw_lines, i)
@@ -400,7 +500,20 @@ def parse_markdown_to_sto(markdown: str) -> ParsedDocument:
             i = next_i
             entries = _parse_bib_block("\n".join(bib_lines))
             all_bib.extend(entries)
-            doc.blocks.append({"type": "bibliography", "sources": entries})
+            prev_block = doc.blocks[-1] if doc.blocks else None
+            heading_already_rendered = bool(
+                prev_block
+                and prev_block.get("type") == "heading"
+                and prev_block.get("is_structural")
+                and prev_block.get("text", "").strip().upper().startswith("СПИСОК")
+            )
+            doc.blocks.append(
+                {
+                    "type": "bibliography",
+                    "sources": entries,
+                    "heading_already_rendered": heading_already_rendered,
+                }
+            )
             continue
 
         # 3. Appendix block :::appendix ... :::

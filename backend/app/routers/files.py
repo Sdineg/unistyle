@@ -6,7 +6,8 @@ import zipfile
 
 import mammoth
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import FileResponse, Response
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +19,12 @@ from app.security import get_current_user
 from app.services.storage import delete_file_safe, resolve_safe_storage_path
 
 router = APIRouter(prefix="/files", tags=["Personal Cabinet Files"])
+
+
+def _extract_docx_text(disk_path) -> str:
+    """Blocking DOCX text extraction, executed in a worker thread."""
+
+    return mammoth.extract_raw_text(io.BytesIO(disk_path.read_bytes())).value
 
 
 async def _get_owned_file(file_id: uuid.UUID, current_user: User, db: AsyncSession) -> GeneratedFile:
@@ -41,6 +48,8 @@ async def list_generated_files(
     file_format: str | None = Query(default=None, max_length=16),
     project_id: uuid.UUID | None = Query(default=None),
     search: str | None = Query(default=None, max_length=120),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -54,7 +63,7 @@ async def list_generated_files(
         stmt = stmt.where(
             GeneratedFile.file_name.ilike(q) | GeneratedFile.project_title_snapshot.ilike(q)
         )
-    stmt = stmt.order_by(desc(GeneratedFile.created_at))
+    stmt = stmt.order_by(desc(GeneratedFile.created_at)).limit(limit).offset(offset)
     files = (await db.execute(stmt)).scalars().all()
     return [_to_generated_file_out(f) for f in files]
 
@@ -89,8 +98,8 @@ async def preview_generated_file(
     if gf.preview_pdf_path:
         pdf_path = resolve_safe_storage_path(gf.preview_pdf_path)
         if pdf_path.exists():
-            return Response(
-                content=pdf_path.read_bytes(),
+            return FileResponse(
+                path=str(pdf_path),
                 media_type="application/pdf",
                 headers={"Content-Disposition": 'inline; filename="preview.pdf"'},
             )
@@ -101,12 +110,12 @@ async def preview_generated_file(
 
     # 2. Fallback for DOCX if LibreOffice preview wasn't generated
     if gf.file_format == "docx":
-        res = mammoth.extract_raw_text(io.BytesIO(disk_path.read_bytes()))
+        content = await run_in_threadpool(_extract_docx_text, disk_path)
         return FileTextPreviewOut(
             file_id=gf.id,
             file_name=gf.file_name,
             file_format=gf.file_format,
-            content=res.value,
+            content=content,
         )
 
     # 3. Markdown preview

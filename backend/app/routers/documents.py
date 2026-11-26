@@ -1,9 +1,11 @@
 """Stateless STO SGAU validation/autofix endpoints and project export into Personal Cabinet."""
 
+import logging
 import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -28,6 +30,7 @@ from app.services.sto_linter import autofix_markdown, lint_markdown
 from app.services.storage import build_export_rel_path, resolve_safe_storage_path, sanitize_filename, save_bytes
 
 router = APIRouter(tags=["Documents & Export"])
+logger = logging.getLogger("sniudoc")
 
 
 def _to_generated_file_out(gf: GeneratedFile) -> GeneratedFileOut:
@@ -47,7 +50,7 @@ def _to_generated_file_out(gf: GeneratedFile) -> GeneratedFileOut:
 
 @router.post("/documents/lint", response_model=LintResponse, summary="Проверка Markdown по СТО СГАУ 02068410-004-2018")
 async def lint_document_endpoint(payload: LintRequest):
-    raw_issues = lint_markdown(payload.markdown)
+    raw_issues = await run_in_threadpool(lint_markdown, payload.markdown)
     issues = [LintIssueOut(**item) for item in raw_issues]
     return LintResponse(
         issues=issues,
@@ -59,7 +62,7 @@ async def lint_document_endpoint(payload: LintRequest):
 
 @router.post("/documents/autofix", response_model=AutofixResponse, summary="Автоматическое исправление нарушений СТО СГАУ")
 async def autofix_document_endpoint(payload: LintRequest):
-    fixed, changes = autofix_markdown(payload.markdown)
+    fixed, changes = await run_in_threadpool(autofix_markdown, payload.markdown)
     return AutofixResponse(new_markdown=fixed, changes_count=changes)
 
 
@@ -92,7 +95,7 @@ async def export_project(
         elif asset.asset_type == "title_docx":
             uploaded_title_path = disk_path
 
-    issues = lint_markdown(project.markdown_content)
+    issues = await run_in_threadpool(lint_markdown, project.markdown_content)
     lint_err_count = sum(1 for item in issues if item["severity"] == "error")
 
     base_slug = sanitize_filename(project.title[:48], "document_sto")
@@ -100,7 +103,8 @@ async def export_project(
     preview_pdf_rel: str | None = None
 
     if payload.format in ("docx", "pdf"):
-        docx_bytes = build_docx_bytes(
+        docx_bytes = await run_in_threadpool(
+            build_docx_bytes,
             markdown=project.markdown_content,
             title_cfg=project.title_page_config or {},
             assets_map=assets_map,
@@ -126,10 +130,11 @@ async def export_project(
         else:
             try:
                 pdf_bytes = await convert_docx_bytes_to_pdf_bytes(docx_bytes)
-            except Exception as exc:
+            except Exception:
+                logger.exception("LibreOffice failed to build PDF for project %s", project.id)
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail=f"Не удалось сформировать PDF через LibreOffice: {exc}",
+                    detail="Не удалось сформировать PDF. Попробуйте позже.",
                 )
             rel_path = build_export_rel_path(current_user.id, file_id, "pdf")
             save_bytes(rel_path, pdf_bytes)
@@ -139,7 +144,8 @@ async def export_project(
             size_bytes = len(pdf_bytes)
 
     elif payload.format == "zip":
-        zip_bytes = build_zip_bundle_bytes(
+        zip_bytes = await run_in_threadpool(
+            build_zip_bundle_bytes,
             markdown=project.markdown_content,
             assets_map=assets_map,
             assets_names=assets_names,
@@ -152,7 +158,9 @@ async def export_project(
         size_bytes = len(zip_bytes)
 
     else:  # md_base64
-        md_full = build_markdown_with_base64(project.markdown_content, assets_map, assets_mime)
+        md_full = await run_in_threadpool(
+            build_markdown_with_base64, project.markdown_content, assets_map, assets_mime
+        )
         md_bytes = md_full.encode("utf-8")
         rel_path = build_export_rel_path(current_user.id, file_id, "md")
         save_bytes(rel_path, md_bytes)

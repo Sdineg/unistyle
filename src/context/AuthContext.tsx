@@ -6,6 +6,7 @@ import {
   apiLogout,
   apiRegister,
   apiUpdateMe,
+  AUTH_EXPIRED_EVENT,
   clearTokens,
   getAccessToken,
   getRefreshToken,
@@ -63,6 +64,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     refreshUser();
   }, [refreshUser]);
+
+  // The API client clears tokens and emits this when refresh fails, so the whole UI
+  // drops back to the guest/login state instead of staying in a half-authenticated view.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const handleAuthExpired = () => {
+      setUser(null);
+      setIsLoading(false);
+    };
+
+    window.addEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+  }, []);
 
   const login = async (email: string, password: string) => {
     const res = await apiLogin(email, password);

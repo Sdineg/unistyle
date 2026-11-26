@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import katex from 'katex';
-import { computeHeadingPageMap, ParseResult } from '../core/parser';
+import { paginateBlocks, ParseResult } from '../core/parser';
 import { TitlePageConfig, DocumentSettings, ParsedBlock } from '../types/document';
 import { formatStoBibRecord } from '../core/bibEngine';
+import { formatTableCaption } from '../core/tableCaption';
 import { sanitizeHtml } from '../core/sanitizeHtml';
 import { apiFetchAssetBlobUrl } from '../api/client';
 import { ZoomIn, ZoomOut, Maximize2, Printer } from 'lucide-react';
@@ -11,6 +12,12 @@ interface PreviewPaneProps {
   parseResult: ParseResult;
   titleConfig: TitlePageConfig;
   settings: DocumentSettings;
+}
+
+function safeText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (value == null) return '';
+  return String(value);
 }
 
 const MathFormula: React.FC<{ latex: string; displayMode: boolean }> = ({ latex, displayMode }) => {
@@ -35,10 +42,14 @@ const MathFormula: React.FC<{ latex: string; displayMode: boolean }> = ({ latex,
 
 const AuthenticatedImage: React.FC<{ src: string; alt: string }> = ({ src, alt }) => {
   const [resolvedSrc, setResolvedSrc] = useState<string>('');
+  const [hasError, setHasError] = useState(false);
 
   useEffect(() => {
     let active = true;
     let objectUrl: string | null = null;
+
+    setHasError(false);
+    setResolvedSrc('');
 
     if (src.startsWith('asset://')) {
       const assetId = src.slice('asset://'.length).trim();
@@ -52,7 +63,10 @@ const AuthenticatedImage: React.FC<{ src: string; alt: string }> = ({ src, alt }
           setResolvedSrc(url);
         })
         .catch(() => {
-          if (active) setResolvedSrc('');
+          if (active) {
+            setResolvedSrc('');
+            setHasError(true);
+          }
         });
     } else {
       setResolvedSrc(src);
@@ -64,6 +78,14 @@ const AuthenticatedImage: React.FC<{ src: string; alt: string }> = ({ src, alt }
     };
   }, [src]);
 
+  if (hasError) {
+    return (
+      <div className="px-4 py-8 text-xs text-rose-700 border border-dashed border-rose-300 rounded bg-rose-50">
+        Не удалось загрузить изображение{alt ? ` (${alt})` : ''}
+      </div>
+    );
+  }
+
   if (!resolvedSrc) {
     return (
       <div className="px-4 py-8 text-xs text-slate-500 border border-dashed border-slate-300 rounded bg-slate-50">
@@ -72,7 +94,14 @@ const AuthenticatedImage: React.FC<{ src: string; alt: string }> = ({ src, alt }
     );
   }
 
-  return <img src={resolvedSrc} alt={alt} className="max-h-[300px] object-contain rounded" />;
+  return (
+    <img
+      src={resolvedSrc}
+      alt={alt}
+      className="max-h-[300px] object-contain rounded"
+      onError={() => setHasError(true)}
+    />
+  );
 };
 
 const FormattedInlineText: React.FC<{ text: string; citationMap: Map<string, number> }> = ({
@@ -125,48 +154,36 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   titleConfig,
 }) => {
   const [zoomLevel, setZoomLevel] = useState<number>(80);
-  const headingPageMap = computeHeadingPageMap(parseResult.blocks, titleConfig.enabled);
+  const paginated = paginateBlocks(parseResult.blocks, titleConfig.enabled);
+  const headingPageMap = paginated.headingPages;
 
   const pages: { id: string; pageNumber: number; blocks: ParsedBlock[]; isTitlePage?: boolean }[] = [];
-  let pageCounter = 1;
 
   if (titleConfig.enabled) {
     pages.push({
       id: 'title_page',
-      pageNumber: pageCounter,
+      pageNumber: 1,
       blocks: [],
       isTitlePage: true,
     });
-    pageCounter++;
   }
 
-  let currentBlocks: ParsedBlock[] = [];
-  parseResult.blocks.forEach((block) => {
-    const isNewPageTrigger =
-      block.type === 'toc' ||
-      block.type === 'appendix' ||
-      block.type === 'bibliography' ||
-      (block.type === 'heading' && (block.level === 1 || block.isStructural));
+  const contentStartPage = titleConfig.enabled ? 2 : 1;
+  const contentPages =
+    paginated.pages.length > 0
+      ? paginated.pages
+      : titleConfig.enabled
+      ? []
+      : [[] as ParsedBlock[]];
 
-    if (isNewPageTrigger && currentBlocks.length > 0) {
-      pages.push({
-        id: `page_${pageCounter}`,
-        pageNumber: pageCounter,
-        blocks: [...currentBlocks],
-      });
-      pageCounter++;
-      currentBlocks = [];
-    }
-    currentBlocks.push(block);
-  });
-
-  if (currentBlocks.length > 0 || pages.length === 0) {
+  contentPages.forEach((pageBlocks, idx) => {
+    const pageNumber = contentStartPage + idx;
     pages.push({
-      id: `page_${pageCounter}`,
-      pageNumber: pageCounter,
-      blocks: [...currentBlocks],
+      id: `page_${pageNumber}`,
+      pageNumber,
+      blocks: pageBlocks,
     });
-  }
+  });
 
   return (
     <div className="flex-1 flex flex-col h-full bg-desk overflow-hidden relative select-text">
@@ -179,6 +196,10 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           <span className="hidden sm:inline">•</span>
           <span className="hidden sm:inline font-mono text-[11px]">
             Поля 30/15/20/20 мм • Номер снизу по центру
+          </span>
+          <span className="hidden lg:inline">•</span>
+          <span className="hidden lg:inline text-[10px] text-muted/80">
+            разбивка ориентировочная
           </span>
         </div>
 
@@ -249,67 +270,78 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                 titleConfig.useUploadedDocx && titleConfig.uploadedHtmlPreview ? (
                   <div
                     className="uploaded-docx-preview h-full flex flex-col justify-between"
-                    dangerouslySetInnerHTML={{ __html: sanitizeHtml(titleConfig.uploadedHtmlPreview) }}
+                    dangerouslySetInnerHTML={{
+                      __html: sanitizeHtml(safeText(titleConfig.uploadedHtmlPreview)),
+                    }}
                   />
                 ) : (
                   /* Samara University Appendix A Title Page (STO 02068410-004-2018) */
                   <div className="h-full flex flex-col justify-between text-center py-2 select-none">
                     <div className="space-y-1.5">
-                      <div className="text-[11pt] uppercase leading-tight">{titleConfig.ministry}</div>
+                      <div className="text-[11pt] uppercase leading-tight">
+                        {safeText(titleConfig.ministry)}
+                      </div>
                       <div className="text-[11pt] leading-tight whitespace-pre-line">
-                        {titleConfig.university}
+                        {safeText(titleConfig.university)}
                       </div>
                       <div className="pt-3 space-y-0.5 text-[12pt] leading-snug">
-                        {titleConfig.institute && <div>{titleConfig.institute}</div>}
-                        {titleConfig.faculty && <div>{titleConfig.faculty}</div>}
-                        {titleConfig.department && <div>{titleConfig.department}</div>}
+                        {titleConfig.institute && <div>{safeText(titleConfig.institute)}</div>}
+                        {titleConfig.faculty && <div>{safeText(titleConfig.faculty)}</div>}
+                        {titleConfig.department && <div>{safeText(titleConfig.department)}</div>}
                       </div>
                     </div>
 
                     <div className="my-12 space-y-3">
-                      <div className="text-[14pt] uppercase tracking-wide">{titleConfig.workType}</div>
+                      <div className="text-[14pt] uppercase tracking-wide">
+                        {safeText(titleConfig.workType)}
+                      </div>
                       <div className="text-[14pt] font-bold max-w-lg mx-auto leading-snug">
-                        «{titleConfig.topic}»
+                        «{safeText(titleConfig.topic)}»
                       </div>
                       <div className="pt-2 space-y-0.5 text-[12pt] leading-snug">
-                        {titleConfig.direction && <div>{titleConfig.direction}</div>}
-                        {titleConfig.educationLevel && <div>{titleConfig.educationLevel}</div>}
-                        {titleConfig.profile && <div>{titleConfig.profile}</div>}
+                        {titleConfig.direction && <div>{safeText(titleConfig.direction)}</div>}
+                        {titleConfig.educationLevel && <div>{safeText(titleConfig.educationLevel)}</div>}
+                        {titleConfig.profile && <div>{safeText(titleConfig.profile)}</div>}
                       </div>
                     </div>
 
                     <div className="text-[12pt] space-y-2.5 my-6 text-left">
                       <div className="flex justify-between items-baseline gap-2">
                         <span>
-                          Студент{titleConfig.studentGroup ? ` гр. ${titleConfig.studentGroup}` : ''}{' '}
+                          Студент
+                          {titleConfig.studentGroup
+                            ? ` гр. ${safeText(titleConfig.studentGroup)}`
+                            : ''}{' '}
                           ______________________
                         </span>
-                        <span className="shrink-0">{titleConfig.studentName}</span>
+                        <span className="shrink-0">{safeText(titleConfig.studentName)}</span>
                       </div>
                       <div className="flex justify-between items-baseline gap-2">
                         <span>
                           Руководитель
-                          {titleConfig.supervisorTitle ? ` (${titleConfig.supervisorTitle})` : ''}{' '}
+                          {titleConfig.supervisorTitle
+                            ? ` (${safeText(titleConfig.supervisorTitle)})`
+                            : ''}{' '}
                           _____________
                         </span>
-                        <span className="shrink-0">{titleConfig.supervisorName}</span>
+                        <span className="shrink-0">{safeText(titleConfig.supervisorName)}</span>
                       </div>
                       {titleConfig.consultantName && (
                         <div className="flex justify-between items-baseline gap-2">
                           <span>Консультант (при наличии) __________________</span>
-                          <span className="shrink-0">{titleConfig.consultantName}</span>
+                          <span className="shrink-0">{safeText(titleConfig.consultantName)}</span>
                         </div>
                       )}
                       {titleConfig.normocontrolName && (
                         <div className="flex justify-between items-baseline gap-2">
                           <span>Нормоконтролер (при наличии) _____________</span>
-                          <span className="shrink-0">{titleConfig.normocontrolName}</span>
+                          <span className="shrink-0">{safeText(titleConfig.normocontrolName)}</span>
                         </div>
                       )}
                     </div>
 
                     <div className="text-[12pt] pt-6">
-                      {titleConfig.city} {titleConfig.year}
+                      {safeText(titleConfig.city)} {safeText(titleConfig.year)}
                     </div>
                   </div>
                 )
@@ -421,7 +453,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                           <div key={bIdx} className="my-5">
                             {/* STO 6.2.4: left-aligned without paragraph indent */}
                             <div className="text-left text-[14pt] mb-1.5 font-normal text-black">
-                              Таблица {block.tableNumber} – {block.title}
+                              {formatTableCaption(block)}
                             </div>
                             <div className="overflow-x-auto">
                               <table
@@ -516,7 +548,10 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                               <div className="text-center font-bold text-[14pt]">{block.title}</div>
                             )}
                             <div className="indent-[1.25cm] text-justify text-[14pt] leading-[1.5] mt-3 whitespace-pre-line">
-                              {block.content}
+                              <FormattedInlineText
+                                text={block.content}
+                                citationMap={parseResult.citationMap}
+                              />
                             </div>
                           </div>
                         );
@@ -525,9 +560,11 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                       case 'bibliography': {
                         return (
                           <div key={bIdx} className="my-4 space-y-2.5">
-                            <div className="text-center font-bold uppercase text-[14pt] mb-4">
-                              СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ
-                            </div>
+                            {!block.headingAlreadyRendered && (
+                              <div className="text-center font-bold uppercase text-[14pt] mb-4">
+                                СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ
+                              </div>
+                            )}
                             <div className="space-y-1.5 text-[14pt] leading-[1.5]">
                               {block.sources.map((src, srcIdx) => (
                                 <div key={src.id} className="indent-[1.25cm] text-justify">

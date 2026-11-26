@@ -42,20 +42,50 @@ export const STRUCTURAL_HEADINGS = new Set([
 const LIST_BULLET_RE = /^(\s*)[-*•—]\s+(.*)$/;
 const LIST_NUM_RE = /^(\s*)(\d+|[а-яёa-z])([\.\)])\s+(.*)$/i;
 
+export function isFenceOpener(line: string): boolean {
+  const trimmed = line.trim();
+  return (
+    trimmed.startsWith(':::table') ||
+    trimmed.startsWith(':::bib') ||
+    trimmed.startsWith(':::appendix') ||
+    trimmed.startsWith(':::toc')
+  );
+}
+
 function collectFencedBlock(
   rawLines: string[],
   startIdx: number
 ): { innerLines: string[]; nextIdx: number; hasClose: boolean } {
-  const hasClosing = rawLines.slice(startIdx + 1).some((l) => l.trim().startsWith(':::'));
+  // Only an exact `:::` line closes a fenced block. A new opener before that
+  // point means the current block is unterminated: stop without consuming it.
+  let firstCloseIdx = -1;
+  let firstOpenerIdx = -1;
+  for (let i = startIdx + 1; i < rawLines.length; i++) {
+    const trimmed = rawLines[i].trim();
+    if (firstCloseIdx === -1 && trimmed === ':::') firstCloseIdx = i;
+    if (firstOpenerIdx === -1 && isFenceOpener(trimmed)) firstOpenerIdx = i;
+    if (firstCloseIdx !== -1 && firstOpenerIdx !== -1) break;
+  }
+
+  // A close that belongs to a later opener must not validate this block.
+  const hasClosing =
+    firstCloseIdx !== -1 && (firstOpenerIdx === -1 || firstCloseIdx < firstOpenerIdx);
+
   const innerLines: string[] = [];
   let idx = startIdx + 1;
 
   while (idx < rawLines.length) {
     const trimmed = rawLines[idx].trim();
-    if (trimmed.startsWith(':::')) {
+    if (trimmed === ':::') {
       return { innerLines, nextIdx: idx + 1, hasClose: true };
     }
-    if (!hasClosing && trimmed.startsWith('#')) {
+    if (isFenceOpener(trimmed)) {
+      return { innerLines, nextIdx: idx, hasClose: false };
+    }
+    // A `#` line is valid content when the block has a real closing fence
+    // before any new opener (e.g. a table comment-title `# Название`).
+    // Without a valid close it signals an unterminated block.
+    if (trimmed.startsWith('#') && !hasClosing) {
       return { innerLines, nextIdx: idx, hasClose: false };
     }
     innerLines.push(rawLines[idx]);
@@ -65,33 +95,131 @@ function collectFencedBlock(
   return { innerLines, nextIdx: idx, hasClose: false };
 }
 
+const PAGE_CAPACITY_LINES = 34;
+
+/**
+ * Rough line estimate used for A4 pagination preview. Deliberately approximate:
+ * the real Word/LibreOffice layout depends on fonts, wrapping and table heights.
+ */
+export function estimateBlockLines(block: ParsedBlock, headingCount = 0): number {
+  switch (block.type) {
+    case 'heading':
+      return 3;
+    case 'paragraph':
+      return Math.max(1, Math.ceil((block.text || '').length / 85) + 1);
+    case 'bullet-list':
+    case 'numbered-list': {
+      if (!block.items.length) return 1;
+      return block.items.reduce(
+        (sum, item) => sum + Math.max(1, Math.ceil((item.text || '').length / 85)),
+        0
+      );
+    }
+    case 'table':
+      return 2 + (block.rows?.length || 0) * 1.5;
+    case 'figure':
+      return 14;
+    case 'formula':
+      return 3;
+    case 'bibliography':
+      return 2 + (block.sources?.length || 0) * 2;
+    case 'appendix':
+      return 5 + Math.ceil((block.content || '').length / 80);
+    case 'toc':
+      return 2 + headingCount;
+    default:
+      return 1;
+  }
+}
+
+export interface PaginatedBlocks {
+  /** Content pages only (no title page). Never contains empty pages. */
+  pages: ParsedBlock[][];
+  /** Absolute page numbers (title page counts as page 1 when enabled). */
+  headingPages: Map<string, number>;
+}
+
+/**
+ * Splits parsed blocks into approximate A4 pages. Blocks are never split.
+ * The page number of the first content page depends on whether the title page
+ * is enabled (page 2) or not (page 1).
+ */
+export function paginateBlocks(blocks: ParsedBlock[], titleEnabled: boolean): PaginatedBlocks {
+  const pages: ParsedBlock[][] = [];
+  const headingPages = new Map<string, number>();
+  const contentStartPage = titleEnabled ? 2 : 1;
+  const headingCount = blocks.filter((block) => block.type === 'heading').length;
+
+  let pageNumber = contentStartPage;
+  let current: ParsedBlock[] = [];
+  let usedLines = 0;
+
+  const flushPage = () => {
+    if (current.length === 0) return;
+    pages.push(current);
+    current = [];
+    usedLines = 0;
+    pageNumber++;
+  };
+
+  const isNewPageTrigger = (block: ParsedBlock): boolean =>
+    block.type === 'toc' ||
+    block.type === 'appendix' ||
+    (block.type === 'bibliography' && !block.headingAlreadyRendered) ||
+    (block.type === 'heading' && (block.level === 1 || !!block.isStructural));
+
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    const lines = estimateBlockLines(block, headingCount);
+    const pageHasOnlyHeadings =
+      current.length > 0 && current.every((item) => item.type === 'heading');
+
+    // A structural heading immediately before TOC / appendix / bibliography
+    // already opened a page — do not create a blank page or orphan the heading.
+    const followsRenderedHeading =
+      block.type === 'bibliography' && !!block.headingAlreadyRendered;
+    const shareWithHeading =
+      pageHasOnlyHeadings &&
+      (block.type === 'toc' || block.type === 'appendix' || block.type === 'bibliography');
+    // Never orphan a heading on an almost empty page: let the first meaningful
+    // block share the page even if the rough estimate slightly overflows.
+    const keepHeadingWithFirstBlock = pageHasOnlyHeadings && !isNewPageTrigger(block);
+
+    if (isNewPageTrigger(block) && current.length > 0 && !shareWithHeading) {
+      flushPage();
+    }
+
+    if (
+      !followsRenderedHeading &&
+      !shareWithHeading &&
+      !keepHeadingWithFirstBlock &&
+      current.length > 0
+    ) {
+      if (usedLines + lines > PAGE_CAPACITY_LINES) {
+        flushPage();
+      }
+    }
+
+    current.push(block);
+    usedLines += lines;
+
+    if (block.type === 'heading') {
+      headingPages.set(block.id, pageNumber);
+    }
+  }
+
+  if (current.length > 0) {
+    pages.push(current);
+  }
+
+  return { pages, headingPages };
+}
+
 export function computeHeadingPageMap(
   blocks: ParsedBlock[],
   titleEnabled: boolean
 ): Map<string, number> {
-  const pageMap = new Map<string, number>();
-  let pageCounter = titleEnabled ? 2 : 1;
-  let hasBlocksOnPage = false;
-
-  for (const block of blocks) {
-    const isNewPageTrigger =
-      block.type === 'toc' ||
-      block.type === 'appendix' ||
-      block.type === 'bibliography' ||
-      (block.type === 'heading' && (block.level === 1 || block.isStructural));
-
-    if (isNewPageTrigger && hasBlocksOnPage) {
-      pageCounter++;
-      hasBlocksOnPage = false;
-    }
-
-    if (block.type === 'heading') {
-      pageMap.set(block.id, pageCounter);
-    }
-    hasBlocksOnPage = true;
-  }
-
-  return pageMap;
+  return paginateBlocks(blocks, titleEnabled).headingPages;
 }
 
 export function parseMarkdownToDocument(markdown: string): ParseResult {
@@ -400,6 +528,12 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
     if (block.type === 'bibliography') {
       if (!bibEmitted) {
         block.sources = orderedSources;
+        const prev = finalBlocks[finalBlocks.length - 1];
+        block.headingAlreadyRendered =
+          !!prev &&
+          prev.type === 'heading' &&
+          !!prev.isStructural &&
+          prev.text.trim().toUpperCase().startsWith('СПИСОК');
         finalBlocks.push(block);
         bibEmitted = true;
       }

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Modal } from '../UI/Modal';
-import { parseCsvRow } from '../../core/csvTableParser';
+import { parseCsvText } from '../../core/csvTableParser';
 import { Sparkles, Check } from 'lucide-react';
 
 interface TableModalProps {
@@ -20,11 +20,7 @@ export const TableModal: React.FC<TableModalProps> = ({ isOpen, onClose, onInser
   );
   const [colWidths, setColWidths] = useState<string>('35%, 20%, 20%, 25%');
 
-  const rows: string[][] = csvRaw
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map(parseCsvRow);
+  const rows: string[][] = parseCsvText(csvRaw);
   const headers = rows[0] || [];
   const bodyRows = rows.slice(1);
 
