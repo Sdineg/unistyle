@@ -1,5 +1,6 @@
 """Admin-only endpoints protected by RBAC role verification."""
 
+from datetime import datetime, timezone
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -8,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.database import get_db
-from app.models import GeneratedFile, Project, ProjectAsset, Role, User
+from app.models import GeneratedFile, Project, ProjectAsset, RefreshSession, Role, User
 from app.schemas import AdminStatsOut, AdminUserUpdate, UserOut
 from app.security import require_admin
 
@@ -71,6 +72,16 @@ async def admin_update_user(
 
     if payload.is_active is not None:
         user.is_active = payload.is_active
+        if payload.is_active is False:
+            now = datetime.now(timezone.utc)
+            sessions_res = await db.execute(
+                select(RefreshSession).where(
+                    RefreshSession.user_id == user.id,
+                    RefreshSession.revoked_at.is_(None),
+                )
+            )
+            for session_row in sessions_res.scalars().all():
+                session_row.revoked_at = now
 
     user_uuid = user.id
     await db.commit()

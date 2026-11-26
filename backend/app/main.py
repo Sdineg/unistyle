@@ -67,6 +67,8 @@ app = FastAPI(
 )
 
 if settings.RATE_LIMIT_ENABLED:
+    from app.rate_limit import build_default_pattern_rules
+
     app.add_middleware(
         RateLimitMiddleware,
         rules=build_default_rules(
@@ -76,6 +78,7 @@ if settings.RATE_LIMIT_ENABLED:
             documents_attempts=settings.RATE_LIMIT_DOCUMENTS_ATTEMPTS,
             documents_window=settings.RATE_LIMIT_DOCUMENTS_WINDOW_SECONDS,
         ),
+        pattern_rules=build_default_pattern_rules(settings.API_V1_PREFIX),
         trust_proxy_headers=settings.TRUST_PROXY_HEADERS,
     )
 
