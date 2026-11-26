@@ -111,9 +111,6 @@ class Project(Base):
     generated_files: Mapped[list["GeneratedFile"]] = relationship(
         "GeneratedFile", back_populates="project"
     )
-    project_bibliography: Mapped[list["ProjectBibliography"]] = relationship(
-        "ProjectBibliography", back_populates="project", cascade="all, delete-orphan"
-    )
 
 
 class ProjectAsset(Base):
@@ -198,23 +195,3 @@ class BibliographySource(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     owner: Mapped["User"] = relationship("User", back_populates="bibliography_sources")
-    project_links: Mapped[list["ProjectBibliography"]] = relationship(
-        "ProjectBibliography", back_populates="source", cascade="all, delete-orphan"
-    )
-
-
-class ProjectBibliography(Base):
-    """M2M link between a project and bibliography sources in citation order."""
-
-    __tablename__ = "project_bibliography"
-
-    project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
-    )
-    source_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("bibliography_sources.id", ondelete="CASCADE"), primary_key=True
-    )
-    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-
-    project: Mapped["Project"] = relationship("Project", back_populates="project_bibliography")
-    source: Mapped["BibliographySource"] = relationship("BibliographySource", back_populates="project_links")
