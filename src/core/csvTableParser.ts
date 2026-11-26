@@ -7,24 +7,120 @@ export interface ParsedTableConfig {
   csvContent: string;
 }
 
+export type CsvDelimiter = ',' | ';';
+
 /**
- * Parses a single RFC-4180 CSV line while tolerating spaces after commas (e.g. `"A, B", "1,25", ""`).
+ * Detects the table delimiter from the first non-empty logical line, ignoring
+ * delimiters that appear inside quoted fields. Defaults to comma.
  */
-export function parseCsvRow(rawLine: string): string[] {
-  const cells: string[] = [];
+export function detectCsvDelimiter(text: string, fallback: CsvDelimiter = ','): CsvDelimiter {
+  let inQuotes = false;
+  let commaCount = 0;
+  let semicolonCount = 0;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') {
+      if (inQuotes && text[i + 1] === '"') {
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+      continue;
+    }
+    if (inQuotes) continue;
+
+    if (ch === '\n') {
+      if (commaCount > 0 || semicolonCount > 0) break;
+      continue;
+    }
+    if (ch === ',') commaCount++;
+    else if (ch === ';') semicolonCount++;
+  }
+
+  if (semicolonCount > commaCount) return ';';
+  if (commaCount > semicolonCount) return ',';
+  return fallback;
+}
+
+/**
+ * Tracks whether a physical line ends inside an open quoted CSV field.
+ * Handles escaped double quotes ("").
+ *
+ * A quote only opens a quoted field at the start of a field (leading spaces and
+ * tabs are allowed). Inside an unquoted field a quote is an ordinary character,
+ * e.g. `Диаметр, 5"` must not switch the whole table into multiline mode.
+ */
+export function advanceQuoteState(
+  line: string,
+  inQuotes = false,
+  delimiter?: CsvDelimiter
+): boolean {
+  let open = inQuotes;
+  let atFieldStart = !inQuotes;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+
+    if (open) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          i++;
+        } else {
+          open = false;
+          atFieldStart = false;
+        }
+      }
+      continue;
+    }
+
+    if (atFieldStart && (ch === ' ' || ch === '\t')) continue;
+
+    if (ch === '"' && atFieldStart) {
+      open = true;
+      atFieldStart = false;
+      continue;
+    }
+
+    if (delimiter ? ch === delimiter : (ch === ',' || ch === ';')) {
+      atFieldStart = true;
+      continue;
+    }
+
+    atFieldStart = false;
+  }
+
+  return open;
+}
+
+function parseCsvRecords(text: string, delimiter: CsvDelimiter): string[][] {
+  const src = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const rows: string[][] = [];
+  let row: string[] = [];
   let cur = '';
   let inQuotes = false;
   let atFieldStart = true;
 
-  for (let i = 0; i < rawLine.length; i++) {
-    const ch = rawLine[i];
+  const finishRow = () => {
+    row.push(cur.trim());
+    cur = '';
+    atFieldStart = true;
+    // Skip blank physical lines, but keep rows with meaningful empty cells.
+    if (row.length > 1 || row[0] !== '') rows.push(row);
+    row = [];
+  };
+
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+
     if (inQuotes) {
       if (ch === '"') {
-        if (rawLine[i + 1] === '"') {
+        if (src[i + 1] === '"') {
           cur += '"';
           i++;
         } else {
           inQuotes = false;
+          atFieldStart = false;
         }
       } else {
         cur += ch;
@@ -42,10 +138,15 @@ export function parseCsvRow(rawLine: string): string[] {
       continue;
     }
 
-    if (ch === ',') {
-      cells.push(cur.trim());
+    if (ch === delimiter) {
+      row.push(cur.trim());
       cur = '';
       atFieldStart = true;
+      continue;
+    }
+
+    if (ch === '\n') {
+      finishRow();
       continue;
     }
 
@@ -53,22 +154,43 @@ export function parseCsvRow(rawLine: string): string[] {
     cur += ch;
   }
 
-  cells.push(cur.trim());
-  return cells;
+  row.push(cur.trim());
+  if (row.length > 1 || row[0] !== '') rows.push(row);
+
+  return rows;
 }
 
 /**
- * Formats CSV cells safely, quoting values that contain commas or quotes.
+ * Parses a full CSV/TSV-ish table text into rows, supporting quoted fields with
+ * embedded delimiters and line breaks. Delimiter is auto-detected (`,` or `;`).
  */
-export function formatCsvRow(cells: string[]): string {
+export function parseCsvText(text: string, delimiter?: CsvDelimiter): string[][] {
+  const delim = delimiter || detectCsvDelimiter(text);
+  return parseCsvRecords(text, delim);
+}
+
+/**
+ * Parses a single RFC-4180 CSV line while tolerating spaces after commas
+ * (e.g. `"A, B", "1,25", ""`). Kept for backward compatibility; for multiline
+ * fields use parseCsvText.
+ */
+export function parseCsvRow(rawLine: string, delimiter: CsvDelimiter = ','): string[] {
+  return parseCsvRecords(rawLine, delimiter)[0] || [''];
+}
+
+/**
+ * Formats CSV cells safely, quoting values that contain the delimiter, quotes
+ * or line breaks.
+ */
+export function formatCsvRow(cells: string[], delimiter: CsvDelimiter = ','): string {
   return cells
     .map((c) => {
-      if (c.includes(',') || c.includes('"')) {
+      if (c.includes(delimiter) || c.includes('"') || c.includes('\n') || c.includes('\r')) {
         return `"${c.replace(/"/g, '""')}"`;
       }
       return c;
     })
-    .join(', ');
+    .join(`${delimiter} `);
 }
 
 /**
@@ -169,6 +291,7 @@ export function parseCsvTable(
     !attrs.title &&
     csvLines.length > 0 &&
     !csvLines[0].includes(',') &&
+    !csvLines[0].includes(';') &&
     (csvLines[0].trim().startsWith('#') || csvLines[0].trim().startsWith('//'))
   ) {
     explicitTitle = csvLines[0].trim().replace(/^#+\s*|^\/\/\s*/, '').trim();
@@ -176,13 +299,12 @@ export function parseCsvTable(
   }
 
   const finalTitle = attrs.title || explicitTitle || `Таблица данных ${tableNumber}`;
+  const delimiter = detectCsvDelimiter(csvText);
 
-  // Parse CSV rows cleanly without breaking on whitespace before quotes
-  const rawRows: string[][] = csvText
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map(parseCsvRow);
+  // Parse CSV rows (supports ';', quoted delimiters and multi-line quoted cells)
+  const rawRows: string[][] = parseCsvText(csvText, delimiter)
+    .map((cells) => cells.map((cell) => cell.trim()))
+    .filter((cells) => cells.some((cell) => cell !== ''));
 
   let headers: string[] = [];
   let rows: string[][] = [];
@@ -210,6 +332,7 @@ export function parseCsvTable(
     id: `table_${tableNumber}`,
     tableNumber,
     title: finalTitle,
+    titleExplicit: !!(attrs.title || explicitTitle),
     headers,
     rows,
     fontSizePt: attrs.fontSizePt,

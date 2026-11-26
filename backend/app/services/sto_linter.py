@@ -6,21 +6,29 @@ import csv
 import re
 from typing import Any
 
-from app.services.sto_parser import STRUCTURAL_HEADINGS, parse_markdown_to_sto
+from app.services.sto_parser import STRUCTURAL_HEADINGS, detect_csv_delimiter, parse_markdown_to_sto
 
 FORBIDDEN_RU_LETTERS = {"Ё", "З", "Й", "О", "Ч", "Ь", "Ъ", "Ы"}
-_FORBIDDEN_LETTER_MAP = {
-    "ё": "ж",
-    "з": "и",
-    "й": "к",
-    "о": "п",
-    "ч": "ш",
-    "ь": "э",
-    "ы": "э",
-    "ъ": "э",
-}
 _LIST_ITEM_RE = re.compile(r"^(\s*)([-*•—]|(?:\d+|[а-яёa-z])[\.\)])\s+(.*)$", re.IGNORECASE)
 _ALPHA_MARKER_RE = re.compile(r"^([а-яё])\)$", re.IGNORECASE)
+# Conservative whitelist for safe first-word lowercasing in autofix. Anything else
+# (proper nouns such as «Москва», abbreviations) is left untouched.
+_SAFE_LOWERCASE_FIRST_WORDS = frozenset(
+    {
+        "это", "этот", "эта", "эти", "данный", "данная", "данное", "данные",
+        "первый", "первая", "первое", "первые", "второй", "вторая", "второе",
+        "третий", "основной", "основная", "основное", "основные", "необходимо",
+        "следует", "например", "также", "при", "для", "в", "во", "на", "из",
+        "по", "с", "со", "к", "ко", "о", "об", "от", "до", "за", "под", "над",
+        "без", "через", "между", "перед", "после", "что", "чтобы", "который",
+        "которая", "которое", "которые", "если", "когда", "где", "как", "все",
+        "каждый", "каждая", "каждое", "любой", "любая", "любое", "можно",
+        "нужно", "является", "являются", "такой", "такая", "такое", "такие",
+        "один", "одна", "одно", "два", "две", "три", "так", "то", "но", "или",
+        "либо", "и", "а", "у", "их", "его", "ее", "её", "они", "он", "она",
+        "оно", "мы", "вы", "важно", "кроме", "согласно", "ввиду", "вследствие",
+    }
+)
 
 
 def _is_list_line(line: str) -> bool:
@@ -35,20 +43,30 @@ def _starts_with_acronym(text: str) -> bool:
     return bool(re.match(r"^[А-ЯЁA-Z]{2,}", text))
 
 
+def _can_lowercase_first_word(text: str) -> bool:
+    """Allow lowercasing only for a conservative whitelist of safe first words."""
+    if not text or _starts_with_acronym(text):
+        return False
+    first_word = text.split(maxsplit=1)[0]
+    normalized = re.sub(r"[^\w-]+$", "", first_word, flags=re.UNICODE).lower()
+    return normalized in _SAFE_LOWERCASE_FIRST_WORDS
+
+
 def _parse_csv_cells(raw_line: str) -> list[str]:
-    row = next(csv.reader([raw_line], skipinitialspace=True), [])
+    delimiter = detect_csv_delimiter(raw_line)
+    row = next(csv.reader([raw_line], delimiter=delimiter, skipinitialspace=True), [])
     return [c.strip() for c in row]
 
 
-def _format_csv_cells(cells: list[str]) -> str:
+def _format_csv_cells(cells: list[str], delimiter: str = ",") -> str:
     formatted: list[str] = []
     for c in cells:
-        if "," in c or '"' in c:
+        if delimiter in c or '"' in c or "\n" in c:
             escaped = c.replace('"', '""')
             formatted.append(f'"{escaped}"')
         else:
             formatted.append(c)
-    return ", ".join(formatted)
+    return f"{delimiter} ".join(formatted)
 
 
 def lint_markdown(markdown: str) -> list[dict[str, Any]]:
@@ -64,10 +82,11 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
     for idx, raw_line in enumerate(lines):
         stripped = raw_line.strip()
         if stripped.startswith(":::"):
-            if not stripped.startswith(":::toc"):
-                if in_fence:
+            if in_fence:
+                if stripped == ":::":
                     in_fence = False
-                elif any(lines[j].strip().startswith(":::") for j in range(idx + 1, len(lines))):
+            elif stripped != ":::" and not stripped.startswith(":::toc"):
+                if any(lines[j].strip() == ":::" for j in range(idx + 1, len(lines))):
                     in_fence = True
             continue
         if in_fence:
@@ -271,8 +290,7 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
     for block in parsed.blocks:
         if block["type"] == "table":
             t_num = block["table_number"]
-            t_title = block["title"]
-            if not t_title:
+            if not block.get("title_explicit", False):
                 errors.append(
                     {
                         "id": f"err_tab_title_{t_num}",
@@ -301,7 +319,7 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
     for idx, raw_line in enumerate(lines):
         s = raw_line.strip()
         if s.startswith(":::table"):
-            if any(lines[j].strip().startswith(":::") for j in range(idx + 1, len(lines))):
+            if any(lines[j].strip() == ":::" for j in range(idx + 1, len(lines))):
                 in_table = True
             if re.search(r'title=["\'][^"\']+\.["\']', s):
                 errors.append(
@@ -316,7 +334,7 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
                     }
                 )
             continue
-        if in_table and s.startswith(":::"):
+        if in_table and s == ":::":
             in_table = False
             continue
         if in_table and s:
@@ -349,7 +367,7 @@ def autofix_markdown(markdown: str) -> tuple[str, int]:
         stripped = raw_line.strip()
 
         if stripped.startswith(":::table"):
-            has_close = any(lines[j].strip().startswith(":::") for j in range(idx + 1, len(lines)))
+            has_close = any(lines[j].strip() == ":::" for j in range(idx + 1, len(lines)))
             in_fence = has_close
             in_table = has_close
             if 'title="' in raw_line or "title='" in raw_line:
@@ -365,8 +383,14 @@ def autofix_markdown(markdown: str) -> tuple[str, int]:
             out.append(raw_line)
             continue
 
+        if stripped == ":::":
+            in_fence = False
+            in_table = False
+            out.append(raw_line)
+            continue
+
         if stripped.startswith(":::") and not stripped.startswith(":::toc"):
-            in_fence = not in_fence
+            in_fence = any(lines[j].strip() == ":::" for j in range(idx + 1, len(lines)))
             in_table = False
             out.append(raw_line)
             continue
@@ -375,7 +399,8 @@ def autofix_markdown(markdown: str) -> tuple[str, int]:
             parts = _parse_csv_cells(raw_line)
             if any(p == "" for p in parts):
                 fixed_parts = [p if p != "" else "-" for p in parts]
-                raw_line = _format_csv_cells(fixed_parts)
+                delimiter = detect_csv_delimiter(raw_line)
+                raw_line = _format_csv_cells(fixed_parts, delimiter)
                 changes += 1
             out.append(raw_line)
             continue
@@ -427,21 +452,14 @@ def autofix_markdown(markdown: str) -> tuple[str, int]:
                     out[prev_idx] = re.sub(r"[.\s]+$", "", out[prev_idx]) + ":"
                     changes += 1
 
-            # Replace forbidden alpha list markers (STO 4.1.10)
-            am = _ALPHA_MARKER_RE.match(marker)
-            if am and am.group(1).lower() in _FORBIDDEN_LETTER_MAP:
-                repl = _FORBIDDEN_LETTER_MAP[am.group(1).lower()]
-                marker = f"{repl.upper() if am.group(1).isupper() else repl})"
-                changes += 1
-
             # Normalize '*' or '•' bullet to '-' per STO 4.1.10
             if marker in ("*", "•", "—"):
                 marker = "-"
                 changes += 1
 
-            # Lowercase first character for '-' or ')' markers (keep uppercase acronyms intact)
-            if (marker == "-" or marker.endswith(")")) and not _starts_with_acronym(item_text):
-                if item_text and item_text[0].isupper() and item_text[0].isalpha():
+            # Lowercase only safe whitelisted first words; keep proper nouns and acronyms intact.
+            if (marker == "-" or marker.endswith(")")) and item_text:
+                if item_text[0].isupper() and item_text[0].isalpha() and _can_lowercase_first_word(item_text):
                     item_text = item_text[0].lower() + item_text[1:]
                     changes += 1
 
