@@ -44,6 +44,11 @@ import { Edit3, Eye, Sparkles, CheckCircle2, AlertCircle, UploadCloud, X } from 
 const GUEST_MD_KEY = 'sniudoc_guest_markdown';
 const GUEST_TITLE_KEY = 'sniudoc_guest_title_config';
 
+// Undo/redo: at most 100 snapshots; continuous typing is merged into one step
+// until there is a pause longer than TYPING_COALESCE_MS.
+const HISTORY_LIMIT = 100;
+const TYPING_COALESCE_MS = 800;
+
 function asText(value: unknown): string {
   if (typeof value === 'string') return value;
   if (value == null) return '';
@@ -138,6 +143,125 @@ export const App: React.FC = () => {
   titleConfigRef.current = titleConfig;
   activeProjectTitleRef.current = activeProjectTitle;
   activeProjectIdRef.current = activeProjectId;
+
+  // ---------------------------------------------------------------------------
+  // Markdown undo/redo history (owned here because App owns the markdown state).
+  // Ref-based so handlers never see stale snapshots and do not re-subscribe.
+  // ---------------------------------------------------------------------------
+  const historyRef = useRef<{ past: string[]; future: string[] }>({ past: [], future: [] });
+  const [historyFlags, setHistoryFlags] = useState<{ canUndo: boolean; canRedo: boolean }>({
+    canUndo: false,
+    canRedo: false,
+  });
+  const lastTypingAtRef = useRef<number>(0);
+  const typingBurstOpenRef = useRef<boolean>(false);
+
+  const refreshHistoryFlags = useCallback(() => {
+    setHistoryFlags({
+      canUndo: historyRef.current.past.length > 0,
+      canRedo: historyRef.current.future.length > 0,
+    });
+  }, []);
+
+  const resetHistory = useCallback(() => {
+    historyRef.current = { past: [], future: [] };
+    lastTypingAtRef.current = 0;
+    typingBurstOpenRef.current = false;
+    refreshHistoryFlags();
+  }, [refreshHistoryFlags]);
+
+  const pushHistorySnapshot = useCallback(
+    (snapshot: string) => {
+      const history = historyRef.current;
+      if (history.past[history.past.length - 1] === snapshot) return;
+      history.past.push(snapshot);
+      if (history.past.length > HISTORY_LIMIT) {
+        history.past.splice(0, history.past.length - HISTORY_LIMIT);
+      }
+      // A new edit invalidates the redo branch, like in Word.
+      history.future = [];
+      refreshHistoryFlags();
+    },
+    [refreshHistoryFlags]
+  );
+
+  // Writes the document without touching history (used when a snapshot is
+  // pushed separately or when the document is replaced from outside).
+  const replaceMarkdown = useCallback((next: string) => {
+    markdownRef.current = next;
+    setMarkdown(next);
+  }, []);
+
+  // Regular editor input (typing/paste/backspace). Coalesced into bursts so a
+  // continuous keystroke run becomes a single undo step.
+  const handleMarkdownChange = useCallback(
+    (next: string, options?: { coalesce?: boolean }) => {
+      const previous = markdownRef.current;
+      if (next === previous) return;
+
+      const coalesce = options?.coalesce === true;
+      const now = Date.now();
+      const continuesBurst =
+        coalesce &&
+        typingBurstOpenRef.current &&
+        now - lastTypingAtRef.current <= TYPING_COALESCE_MS;
+
+      if (!continuesBurst) {
+        pushHistorySnapshot(previous);
+      }
+
+      typingBurstOpenRef.current = coalesce;
+      lastTypingAtRef.current = now;
+      replaceMarkdown(next);
+    },
+    [pushHistorySnapshot, replaceMarkdown]
+  );
+
+  // Atomic action (autofix, snippet, image drop, bibliography, reset). Always
+  // starts a new undo step so undo reverts the whole action at once.
+  const applyActionMarkdown = useCallback(
+    (next: string) => {
+      const previous = markdownRef.current;
+      if (next === previous) return;
+      pushHistorySnapshot(previous);
+      typingBurstOpenRef.current = false;
+      lastTypingAtRef.current = 0;
+      replaceMarkdown(next);
+    },
+    [pushHistorySnapshot, replaceMarkdown]
+  );
+
+  const handleUndo = useCallback((): boolean => {
+    const history = historyRef.current;
+    const previous = history.past.pop();
+    if (previous === undefined) return false;
+
+    history.future.push(markdownRef.current);
+    if (history.future.length > HISTORY_LIMIT) {
+      history.future.splice(0, history.future.length - HISTORY_LIMIT);
+    }
+    typingBurstOpenRef.current = false;
+    lastTypingAtRef.current = 0;
+    replaceMarkdown(previous);
+    refreshHistoryFlags();
+    return true;
+  }, [refreshHistoryFlags, replaceMarkdown]);
+
+  const handleRedo = useCallback((): boolean => {
+    const history = historyRef.current;
+    const next = history.future.pop();
+    if (next === undefined) return false;
+
+    history.past.push(markdownRef.current);
+    if (history.past.length > HISTORY_LIMIT) {
+      history.past.splice(0, history.past.length - HISTORY_LIMIT);
+    }
+    typingBurstOpenRef.current = false;
+    lastTypingAtRef.current = 0;
+    replaceMarkdown(next);
+    refreshHistoryFlags();
+    return true;
+  }, [refreshHistoryFlags, replaceMarkdown]);
 
   const notify = useCallback((message: string, type: 'success' | 'info' | 'error' = 'info') => {
     setToast({ message, type });
@@ -278,7 +402,8 @@ export const App: React.FC = () => {
         setAutosaveConflict(false);
         setActiveProjectId(detail.id);
         setActiveProjectTitle(detail.title);
-        setMarkdown(detail.markdown_content);
+        replaceMarkdown(detail.markdown_content);
+        resetHistory();
 
         const titleAsset = detail.assets.find((a) => a.asset_type === 'title_docx');
         setTitleConfig({
@@ -296,7 +421,7 @@ export const App: React.FC = () => {
         notify(err.message || 'Не удалось загрузить проект', 'error');
       }
     },
-    [notify]
+    [notify, replaceMarkdown, resetHistory]
   );
 
   // Sync user's latest project on initial authenticated mount, and cleanly restore guest draft on logout/expiry.
@@ -318,7 +443,8 @@ export const App: React.FC = () => {
       setView('editor');
 
       if (lostSession) {
-        setMarkdown(localStorage.getItem(GUEST_MD_KEY) || DEFAULT_MARKDOWN);
+        replaceMarkdown(localStorage.getItem(GUEST_MD_KEY) || DEFAULT_MARKDOWN);
+        resetHistory();
         setTitleConfig(readStoredGuestTitleConfig(DEFAULT_TITLE_PAGE));
         const isManual = manualLogoutRef.current;
         manualLogoutRef.current = false;
@@ -356,7 +482,8 @@ export const App: React.FC = () => {
           setAutosaveConflict(false);
           setActiveProjectId(created.id);
           setActiveProjectTitle(created.title);
-          setMarkdown(created.markdown_content);
+          replaceMarkdown(created.markdown_content);
+          resetHistory();
           setTitleConfig({ ...DEFAULT_TITLE_PAGE, ...created.title_page_config });
           setServerAssets(created.assets);
         }
@@ -557,7 +684,7 @@ export const App: React.FC = () => {
             );
             return;
           }
-          setMarkdown(result.new_markdown);
+          applyActionMarkdown(result.new_markdown);
           notify(
             result.changes_count > 0
               ? `Исправлено элементов по СТО СГАУ: ${result.changes_count}`
@@ -575,7 +702,7 @@ export const App: React.FC = () => {
         notify('Документ изменён во время автоисправления — результат не применён.', 'info');
         return;
       }
-      setMarkdown(newMarkdown);
+      applyActionMarkdown(newMarkdown);
       if (changesCount > 0) {
         notify(`Исправлено элементов по СТО СГАУ: ${changesCount}`, 'success');
       } else {
@@ -664,7 +791,7 @@ export const App: React.FC = () => {
 
   const handleResetToDefault = () => {
     if (confirm('Восстановить стандартный демонстрационный шаблон СТО СГАУ 02068410-004-2018?')) {
-      setMarkdown(DEFAULT_MARKDOWN);
+      applyActionMarkdown(DEFAULT_MARKDOWN);
       setTitleConfig(DEFAULT_TITLE_PAGE);
       notify('Шаблон СТО СГАУ восстановлен', 'info');
     }
@@ -674,23 +801,25 @@ export const App: React.FC = () => {
     if (insertAtCursorRef.current) {
       insertAtCursorRef.current(snippet);
     } else {
-      setMarkdown((prev) => prev + snippet);
+      applyActionMarkdown(markdownRef.current + snippet);
     }
   };
 
   const handleInsertBibEntry = (entrySnippet: string) => {
-    setMarkdown((prev) => {
-      const bibStartIdx = prev.indexOf(':::bib');
-      if (bibStartIdx !== -1) {
-        const afterStart = prev.slice(bibStartIdx);
-        const closeMatch = afterStart.match(/\n:::/);
-        if (closeMatch && closeMatch.index !== undefined) {
-          const insertPos = bibStartIdx + closeMatch.index;
-          return `${prev.slice(0, insertPos)}\n\n${entrySnippet}${prev.slice(insertPos)}`;
-        }
+    const prev = markdownRef.current;
+    const bibStartIdx = prev.indexOf(':::bib');
+    if (bibStartIdx !== -1) {
+      const afterStart = prev.slice(bibStartIdx);
+      const closeMatch = afterStart.match(/\n:::/);
+      if (closeMatch && closeMatch.index !== undefined) {
+        const insertPos = bibStartIdx + closeMatch.index;
+        applyActionMarkdown(
+          `${prev.slice(0, insertPos)}\n\n${entrySnippet}${prev.slice(insertPos)}`
+        );
+        return;
       }
-      return `${prev}\n\n:::bib\n${entrySnippet}\n:::\n`;
-    });
+    }
+    applyActionMarkdown(`${prev}\n\n:::bib\n${entrySnippet}\n:::\n`);
   };
 
   const handleDropImageFile = async (file: File): Promise<string | null> => {
@@ -854,8 +983,9 @@ export const App: React.FC = () => {
             autosaveHaltedRef.current = false;
             autosaveErrorNotifiedRef.current = false;
             conflictNotifiedRef.current = false;
+            replaceMarkdown(DEFAULT_MARKDOWN);
+            resetHistory();
             setAutosaveConflict(false);
-            setMarkdown(DEFAULT_MARKDOWN);
             setTitleConfig(DEFAULT_TITLE_PAGE);
           }}
           onLogout={handleLogout}
@@ -899,7 +1029,11 @@ export const App: React.FC = () => {
             >
               <EditorPane
                 value={markdown}
-                onChange={setMarkdown}
+                onChange={handleMarkdownChange}
+                onUndo={handleUndo}
+                onRedo={handleRedo}
+                canUndo={historyFlags.canUndo}
+                canRedo={historyFlags.canRedo}
                 onOpenTableModal={() => setActiveModal('table')}
                 onOpenImageModal={() => setActiveModal('image')}
                 onOpenMathModal={() => setActiveModal('math')}

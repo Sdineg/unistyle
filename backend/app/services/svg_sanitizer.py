@@ -165,7 +165,9 @@ def _is_allowed_namespace(namespace: str) -> bool:
 
 def _validate_attribute_value(element_name: str, attribute_name: str, value: str) -> None:
     lowered = value.lower()
-    compact = lowered.replace("\t", "").replace("\n", "").replace("\r", "")
+    # XML normalizes newlines/tabs in attributes to spaces, so compare a
+    # whitespace-free form as well: "java\nscript:" must not bypass the check.
+    compact = re.sub(r"\s+", "", lowered)
     if any(part in lowered or part in compact for part in _FORBIDDEN_VALUE_PARTS):
         raise SvgValidationError(f"unsafe attribute value in {attribute_name}")
     if any(ord(char) < 0x20 and char not in "\t\n\r" for char in value):
