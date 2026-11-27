@@ -103,20 +103,58 @@ class BibRecordFormattingTests(unittest.TestCase):
         )
         self.assertEqual(format_sto_bib_record(entry), "Готовая библиографическая запись.")
 
-    def test_more_than_three_authors_use_et_al(self) -> None:
+    def test_four_authors_lists_all_four_without_et_al(self) -> None:
+        entry = BibEntry(
+            id="four",
+            cite_key="four",
+            type="article",
+            authors="Хазова Е. В., Шулаева П. А., Савзиханова Р. Р., Малкова М. И.",
+            title="Анализ ЭКГ",
+            journal="Российский кардиологический журнал",
+            year="2026",
+            doi="10.15829/1560-4071-2026-6835",
+        )
+        formatted = format_sto_bib_record(entry)
+        self.assertTrue(formatted.startswith("Анализ ЭКГ [Текст] /"))
+        self.assertIn("Е.В. Хазова, П.А. Шулаева, Р.Р. Савзиханова, М.И. Малкова", formatted)
+        self.assertIn("DOI: 10.15829/1560-4071-2026-6835", formatted)
+        self.assertNotIn("[и др.]", formatted)
+
+    def test_five_or_more_authors_use_et_al(self) -> None:
         entry = BibEntry(
             id="many",
             cite_key="many",
             type="book",
-            authors="Иванов И. И., Петров П. П., Сидоров С. С., Кузнецов К. К.",
+            authors="Иванов И. И., Петров П. П., Сидоров С. С., Кузнецов К. К., Смирнов А. А.",
             title="Коллективная монография",
             city="М.",
             publisher="Наука",
             year="2019",
         )
         formatted = format_sto_bib_record(entry)
-        self.assertTrue(formatted.startswith("Коллективная монография [Текст] /"))
-        self.assertIn("[и др.]", formatted)
+        self.assertTrue(formatted.startswith("Коллективная монография [Текст] / И.И. Иванов, П.П. Петров, С.С. Сидоров [и др.]."))
+        self.assertNotIn("Кузнецов", formatted)
+
+    def test_english_article_with_doi_and_et_al(self) -> None:
+        entry = BibEntry(
+            id="eng5",
+            cite_key="eng5",
+            type="article",
+            authors="Al-Zaiti S. S., Martin-Gill C., Zegre-Hemsey J. K., Bouzid Z., Faramand Z.",
+            title="Machine learning for ECG diagnosis",
+            journal="Nature Medicine",
+            year="2023",
+            volume="29",
+            issue="7",
+            pages="1804–1813",
+            doi="10.1038/s41591-023-02396-3",
+        )
+        formatted = format_sto_bib_record(entry)
+        self.assertIn("[et al.]", formatted)
+        self.assertIn("DOI: 10.1038/s41591-023-02396-3", formatted)
+        self.assertIn("Vol. 29, No. 7", formatted)
+        self.assertIn("P. 1804–1813.", formatted)
+        self.assertNotIn("[Текст]", formatted)
 
 
 if __name__ == "__main__":

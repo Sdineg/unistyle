@@ -1,5 +1,6 @@
 /** @type {import('tailwindcss').Config} */
 export default {
+  darkMode: 'class',
   content: [
     "./index.html",
     "./src/**/*.{js,ts,jsx,tsx}",
@@ -7,13 +8,13 @@ export default {
   theme: {
     extend: {
       colors: {
-        canvas: '#F6F5F1',
-        surface: '#FFFFFF',
-        subtle: '#EFECE6',
-        desk: '#EAE7E0',
-        ink: '#18181B',
-        muted: '#57534E',
-        line: '#E5E3DC',
+        canvas: 'rgb(var(--color-canvas) / <alpha-value>)',
+        surface: 'rgb(var(--color-surface) / <alpha-value>)',
+        subtle: 'rgb(var(--color-subtle) / <alpha-value>)',
+        desk: 'rgb(var(--color-desk) / <alpha-value>)',
+        ink: 'rgb(var(--color-ink) / <alpha-value>)',
+        muted: 'rgb(var(--color-muted) / <alpha-value>)',
+        line: 'rgb(var(--color-line) / <alpha-value>)',
         brand: {
           50: '#EFF6FF',
           100: '#DBEAFE',

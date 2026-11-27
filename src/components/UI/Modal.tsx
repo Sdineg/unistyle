@@ -90,7 +90,7 @@ export const Modal: React.FC<ModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/35 backdrop-blur-sm animate-fadeIn"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/35 dark:bg-black/65 backdrop-blur-sm animate-fadeIn"
       onPointerDownCapture={handleBackdropPointerDownCapture}
       onPointerUpCapture={handleBackdropPointerUpCapture}
       onPointerCancel={handleBackdropPointerCancel}

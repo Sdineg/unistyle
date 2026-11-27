@@ -75,8 +75,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     >
       <div className="space-y-2.5">
         {!canUseBackend && (
-          <div className="p-3 bg-brand-50 border border-brand-200 rounded-xl flex items-center justify-between gap-3">
-            <div className="text-xs text-brand-900">
+          <div className="p-3 bg-brand-50 dark:bg-brand-950/50 border border-brand-200 dark:border-brand-800 rounded-xl flex items-center justify-between gap-3">
+            <div className="text-xs text-brand-900 dark:text-brand-200">
               Войдите в аккаунт, чтобы файлы <strong>.docx</strong>, <strong>.pdf</strong> и{' '}
               <strong>.zip</strong> сохранялись в Личном кабинете с просмотром PDF.
             </div>
@@ -105,7 +105,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               onClose();
             }
           }}
-          className="w-full p-3.5 bg-brand-50 hover:bg-brand-100/70 border border-brand-200 rounded-2xl flex items-center justify-between text-left transition-all disabled:opacity-50"
+          className="w-full p-3.5 bg-brand-50 dark:bg-brand-950/50 hover:bg-brand-100/70 dark:hover:bg-brand-950/80 border border-brand-200 dark:border-brand-800 rounded-2xl flex items-center justify-between text-left transition-all disabled:opacity-50"
         >
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-brand-600 text-white flex items-center justify-center shrink-0">
@@ -125,7 +125,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </div>
             </div>
           </div>
-          <Download className="w-4 h-4 text-brand-700 shrink-0" />
+          <Download className="w-4 h-4 text-brand-700 dark:text-brand-300 shrink-0" />
         </button>
 
         {/* Server PDF */}
@@ -137,7 +137,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             className="w-full p-3.5 bg-canvas hover:bg-subtle border border-line rounded-xl flex items-center justify-between text-left transition-all disabled:opacity-50"
           >
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 flex items-center justify-center shrink-0">
                 <FileCheck2 className="w-5 h-5" />
               </div>
               <div>
@@ -160,7 +160,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             className="w-full p-3.5 bg-canvas hover:bg-subtle border border-line rounded-xl flex items-center justify-between text-left transition-all disabled:opacity-50"
           >
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
                 <FileArchive className="w-5 h-5" />
               </div>
               <div>
@@ -179,7 +179,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             className="w-full p-3.5 bg-canvas hover:bg-subtle border border-line rounded-xl flex items-center justify-between text-left transition-all"
           >
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
                 <Code className="w-5 h-5" />
               </div>
               <div>
@@ -199,7 +199,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           className="w-full p-3.5 bg-canvas hover:bg-subtle border border-line rounded-xl flex items-center justify-between text-left transition-all disabled:opacity-50"
         >
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
               <Code className="w-5 h-5" />
             </div>
             <div>

@@ -108,8 +108,8 @@ class AutofixTests(unittest.TestCase):
 
     def test_proper_noun_with_dash_is_not_lowercased(self) -> None:
         fixed, _ = autofix_markdown("Перечень:\n- Москва — столица;\n- Самара — город.\n")
-        self.assertIn("Москва — столица;", fixed)
-        self.assertIn("Самара — город.", fixed)
+        self.assertIn("Москва – столица;", fixed)
+        self.assertIn("Самара – город.", fixed)
 
     def test_forbidden_alpha_markers_are_not_replaced_automatically(self) -> None:
         fixed, _ = autofix_markdown("Перечень:\nо) пункт;\nз) второй.\n")

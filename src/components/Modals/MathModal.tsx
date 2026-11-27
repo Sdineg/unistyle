@@ -113,7 +113,7 @@ export const MathModal: React.FC<MathModalProps> = ({ isOpen, onClose, onInsert 
                 key={idx}
                 type="button"
                 onClick={() => insertSymbol(s.code)}
-                className="px-2.5 py-1 bg-canvas hover:bg-brand-50 hover:text-brand-700 hover:border-brand-200 text-ink rounded-lg text-xs font-mono transition-colors border border-line"
+                className="px-2.5 py-1 bg-canvas hover:bg-brand-50 dark:hover:bg-brand-950/60 hover:text-brand-700 dark:hover:text-brand-300 hover:border-brand-200 dark:hover:border-brand-800 text-ink rounded-lg text-xs font-mono transition-colors border border-line"
               >
                 {s.label}
               </button>

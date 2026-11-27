@@ -96,6 +96,7 @@ export interface BibSource {
   publisher?: string;
   pages?: string;
   url?: string;
+  doi?: string;
   accessDate?: string;
   journal?: string;
   volume?: string;

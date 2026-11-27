@@ -85,6 +85,64 @@ describe('formatStoBibRecord', () => {
     );
   });
 
+  it('оформляет источник с 4 авторами без заголовочного автора', () => {
+    const source: BibSource = {
+      id: 'a4',
+      citeKey: 'a4',
+      type: 'article',
+      authors: 'Хазова Е. В., Шулаева П. А., Савзиханова Р. Р., Малкова М. И.',
+      title: 'Интеграция технологий ИИ',
+      journal: 'Российский кардиологический журнал',
+      year: '2026',
+      volume: '31',
+      issue: '1',
+      pages: '45-52',
+      doi: '10.15829/1560-4071-2026-1',
+    };
+    expect(formatStoBibRecord(source)).toBe(
+      'Интеграция технологий ИИ [Текст] / Е.В. Хазова, П.А. Шулаева, Р.Р. Савзиханова, М.И. Малкова. ' +
+        '– DOI: 10.15829/1560-4071-2026-1 // Российский кардиологический журнал. – 2026. – Т. 31, № 1. – С. 45-52.'
+    );
+  });
+
+  it('оформляет источник с 5+ авторами ([и др.]) и англоязычную статью ([et al.], Vol., No., P., DOI, URL)', () => {
+    const ru5: BibSource = {
+      id: 'r5',
+      citeKey: 'r5',
+      type: 'book',
+      authors: 'Гайдель А. В., Зельтер П. М., Капишников А. В., Колсанов А. В., Храмов А. Г.',
+      title: 'Анализ текстуры изображений',
+      city: 'Самара',
+      publisher: 'Самар. ун-т',
+      year: '2024',
+      pages: '180',
+    };
+    expect(formatStoBibRecord(ru5)).toBe(
+      'Анализ текстуры изображений [Текст] / А.В. Гайдель, П.М. Зельтер, А.В. Капишников [и др.]. ' +
+        '– Самара : Самар. ун-т, 2024. – 180 с.'
+    );
+
+    const enArticle: BibSource = {
+      id: 'en5',
+      citeKey: 'en5',
+      type: 'article',
+      authors: 'Al-Zaiti S. S., Martin-Gill C., Zegre-Hemsey J. K., Bouzid Z., Faramand Z.',
+      title: 'Machine learning for ECG diagnosis',
+      journal: 'Nature Medicine',
+      year: '2023',
+      volume: '29',
+      issue: '7',
+      pages: '1804-1813',
+      doi: '10.1038/s41591-023-02396-3',
+      url: 'https://www.nature.com/articles/s41591-023-02396-3',
+    };
+    expect(formatStoBibRecord(enArticle)).toBe(
+      'Machine learning for ECG diagnosis / S.S. Al-Zaiti, C. Martin-Gill, J.K. Zegre-Hemsey [et al.]. ' +
+        '– DOI: 10.1038/s41591-023-02396-3 // Nature Medicine. – 2023. – Vol. 29, No. 7. – P. 1804-1813. ' +
+        '– URL: https://www.nature.com/articles/s41591-023-02396-3.'
+    );
+  });
+
   it('возвращает formattedText без изменений', () => {
     expect(
       formatStoBibRecord(book({ formattedText: 'Готовая запись.' }))

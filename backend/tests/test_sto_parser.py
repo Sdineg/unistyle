@@ -24,13 +24,22 @@ class DefaultDocumentParserTests(unittest.TestCase):
         self.assertEqual(self.doc.figures_count, 1)
         self.assertEqual(self.doc.formulas_count, 1)
         self.assertEqual(self.doc.appendices_count, 1)
-        self.assertEqual(self.doc.sources_count, 4)
+        self.assertEqual(self.doc.sources_count, 8)
 
     def test_citation_map_is_citation_order(self) -> None:
         self.assertEqual(self.doc.citation_map.get("stosgau2018"), 1)
         self.assertEqual(
             [source.cite_key for source in self.doc.bibliography_sources],
-            ["stosgau2018", "gost712003", "milchin2003", "krylova2010"],
+            [
+                "stosgau2018",
+                "gost70100",
+                "milchin2003",
+                "krylova2010",
+                "khazova2026",
+                "gaidel2018",
+                "wang2024",
+                "alzaiti2023",
+            ],
         )
 
     def test_structural_headings_are_detected(self) -> None:
@@ -57,7 +66,7 @@ class DefaultDocumentParserTests(unittest.TestCase):
     def test_single_bibliography_block(self) -> None:
         bibliography = [b for b in self.doc.blocks if b["type"] == "bibliography"]
         self.assertEqual(len(bibliography), 1)
-        self.assertEqual(len(bibliography[0]["sources"]), 4)
+        self.assertEqual(len(bibliography[0]["sources"]), 8)
 
     def test_bibliography_entries_have_formatted_text(self) -> None:
         # Demo entries are structured (not formattedText) and must be rendered by the formatter.

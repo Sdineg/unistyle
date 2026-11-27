@@ -274,13 +274,13 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
   const formatBadge = (fmt: string) => {
     switch (fmt) {
       case 'docx':
-        return 'bg-blue-50 text-blue-700 border-blue-200';
+        return 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800';
       case 'pdf':
-        return 'bg-rose-50 text-rose-700 border-rose-200';
+        return 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800';
       case 'zip':
-        return 'bg-amber-50 text-amber-700 border-amber-200';
+        return 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800';
       default:
-        return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+        return 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800';
     }
   };
 
@@ -300,7 +300,7 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
                   {user?.role.name}
                 </span>
                 {user?.student_group && (
-                  <span className="text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-full bg-brand-50 text-brand-700 border border-brand-200">
+                  <span className="text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-full bg-brand-50 dark:bg-brand-950/60 text-brand-700 dark:text-brand-300 border border-brand-200 dark:border-brand-800">
                     гр. {user.student_group}
                   </span>
                 )}
@@ -328,7 +328,7 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
             <button
               type="button"
               onClick={onLogout}
-              className="px-3.5 py-2 bg-surface hover:bg-rose-50 text-ink hover:text-rose-700 border border-line hover:border-rose-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors"
+              className="px-3.5 py-2 bg-surface hover:bg-rose-50 dark:hover:bg-rose-950/60 text-ink hover:text-rose-700 dark:hover:text-rose-300 border border-line hover:border-rose-200 dark:hover:border-rose-800 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors"
             >
               <LogOut className="w-3.5 h-3.5" /> Выйти
             </button>
@@ -460,7 +460,7 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
                             {f.file_format}
                           </span>
                           {f.has_pdf_preview && f.file_format === 'docx' && (
-                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-semibold">
                               PDF готов к просмотру
                             </span>
                           )}
@@ -474,7 +474,7 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
                           {f.lint_errors_count > 0 && (
                             <>
                               <span>•</span>
-                              <span className="text-amber-700 flex items-center gap-1">
+                              <span className="text-amber-700 dark:text-amber-300 flex items-center gap-1">
                                 <AlertCircle className="w-3 h-3" /> {f.lint_errors_count} ошиб. стандарта
                               </span>
                             </>
@@ -502,7 +502,7 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
                         type="button"
                         onClick={() => handleDeleteFile(f)}
                         title="Удалить файл"
-                        className="p-2 text-muted hover:text-rose-700 hover:bg-rose-50 rounded-xl border border-transparent hover:border-rose-200 transition-colors"
+                        className="p-2 text-muted hover:text-rose-700 dark:hover:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/60 rounded-xl border border-transparent hover:border-rose-200 dark:hover:border-rose-800 transition-colors"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -564,7 +564,7 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
                           {proj.work_type}
                         </span>
                         {isActive && (
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 border border-brand-200">
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-brand-50 dark:bg-brand-950/60 text-brand-700 dark:text-brand-300 border border-brand-200 dark:border-brand-800">
                             Открыт в редакторе
                           </span>
                         )}
@@ -590,7 +590,7 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleDeleteProject(proj)}
-                        className="p-2 text-muted hover:text-rose-700 hover:bg-rose-50 rounded-xl transition-colors"
+                        className="p-2 text-muted hover:text-rose-700 dark:hover:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/60 rounded-xl transition-colors"
                         title="Удалить проект"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -738,7 +738,7 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
             <button
               type="submit"
               disabled={changingPassword}
-              className="px-5 py-2 bg-ink hover:bg-ink/90 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+              className="px-5 py-2 bg-ink hover:bg-ink/90 text-canvas rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
             >
               {changingPassword ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -790,15 +790,15 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
                         <div className="font-bold text-ink flex items-center gap-2 flex-wrap">
                           <span className="truncate">{u.full_name}</span>
                           {isSelf && (
-                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 border border-brand-200">
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-brand-50 dark:bg-brand-950/60 text-brand-700 dark:text-brand-300 border border-brand-200 dark:border-brand-800">
                               это вы
                             </span>
                           )}
                           <span
                             className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
                               u.is_active
-                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                : 'bg-rose-50 text-rose-700 border-rose-200'
+                                ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
                             }`}
                           >
                             {u.is_active ? 'активен' : 'заблокирован'}
@@ -843,8 +843,8 @@ export const CabinetView: React.FC<CabinetViewProps> = ({
                           }
                           className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed ${
                             u.is_active
-                              ? 'bg-surface text-rose-700 border-rose-200 hover:bg-rose-50'
-                              : 'bg-surface text-emerald-700 border-emerald-200 hover:bg-emerald-50'
+                              ? 'bg-surface text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-50 dark:hover:bg-rose-950/60'
+                              : 'bg-surface text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/60'
                           }`}
                         >
                           {isUpdating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}

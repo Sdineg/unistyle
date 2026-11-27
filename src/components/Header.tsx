@@ -12,6 +12,8 @@ import {
   LogOut,
   ArrowLeft,
   Loader2,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { ParseResult } from '../core/parser';
 import { LintMessage, TitlePageConfig, UserProfile } from '../types/document';
@@ -34,6 +36,8 @@ interface HeaderProps {
   onDownloadDocx: () => void;
   onResetToDefault: () => void;
   isGeneratingDocx: boolean;
+  theme: 'light' | 'dark';
+  onToggleTheme: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -54,6 +58,8 @@ export const Header: React.FC<HeaderProps> = ({
   onDownloadDocx,
   onResetToDefault,
   isGeneratingDocx,
+  theme,
+  onToggleTheme,
 }) => {
   const errorCount = lintErrors.filter((e) => e.severity === 'error').length;
   const warnCount = lintErrors.filter((e) => e.severity === 'warning').length;
@@ -74,7 +80,7 @@ export const Header: React.FC<HeaderProps> = ({
           <div className="hidden sm:block">
             <div className="flex items-center gap-1.5">
               <span className="text-sm font-extrabold text-ink tracking-tight">СниуДок</span>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 border border-brand-200">
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-brand-50 dark:bg-brand-950/60 text-brand-700 dark:text-brand-300 border border-brand-200 dark:border-brand-800">
                 СТО СГАУ 02068410-004-2018
               </span>
             </div>
@@ -106,10 +112,10 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={onOpenLinter}
             className={`flex items-center gap-1.5 px-2.5 py-0.5 rounded-full font-semibold transition-colors ${
               errorCount > 0
-                ? 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
+                ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-950'
                 : warnCount > 0
-                ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
-                : 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-950'
+                : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-950'
             }`}
           >
             {errorCount > 0 ? (
@@ -171,15 +177,15 @@ export const Header: React.FC<HeaderProps> = ({
               title="Открыть валидатор СТО СГАУ"
               className={`xl:hidden relative p-2 rounded-xl border transition-colors ${
                 errorCount > 0
-                  ? 'text-rose-700 bg-rose-50 hover:bg-rose-100 border-rose-200'
+                  ? 'text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-950 border-rose-200 dark:border-rose-800'
                   : warnCount > 0
-                  ? 'text-amber-800 bg-amber-50 hover:bg-amber-100 border-amber-200'
-                  : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border-emerald-200'
+                  ? 'text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-950 border-amber-200 dark:border-amber-800'
+                  : 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-950 border-emerald-200 dark:border-emerald-800'
               }`}
             >
               <AlertCircle className="w-4 h-4" />
               {errorCount + warnCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-0.5 rounded-full bg-ink text-white text-[9px] font-bold leading-[15px] text-center">
+                <span className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-0.5 rounded-full bg-ink text-canvas text-[9px] font-bold leading-[15px] text-center">
                   {errorCount + warnCount > 99 ? '99+' : errorCount + warnCount}
                 </span>
               )}
@@ -234,6 +240,20 @@ export const Header: React.FC<HeaderProps> = ({
           </>
         )}
 
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          title={theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'}
+          aria-label={theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'}
+          className="p-2 text-muted hover:text-ink hover:bg-subtle rounded-xl border border-transparent hover:border-line transition-colors"
+        >
+          {theme === 'dark' ? (
+            <Sun className="w-4 h-4 text-amber-400" />
+          ) : (
+            <Moon className="w-4 h-4" />
+          )}
+        </button>
+
         <div className="h-5 w-px bg-line mx-0.5" />
 
         {user ? (
@@ -243,7 +263,7 @@ export const Header: React.FC<HeaderProps> = ({
               onClick={() => onChangeView(view === 'cabinet' ? 'editor' : 'cabinet')}
               className={`flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors border ${
                 view === 'cabinet'
-                  ? 'bg-brand-50 text-brand-700 border-brand-200 ring-2 ring-brand-500/20'
+                  ? 'bg-brand-50 dark:bg-brand-950/60 text-brand-700 dark:text-brand-300 border-brand-200 dark:border-brand-800 ring-2 ring-brand-500/20'
                   : 'bg-subtle hover:bg-line/70 text-ink border-transparent'
               }`}
               title={view === 'cabinet' ? 'Вернуться в редактор' : `Личный кабинет (${user.email})`}
@@ -257,7 +277,7 @@ export const Header: React.FC<HeaderProps> = ({
               type="button"
               onClick={onLogout}
               title="Выйти из аккаунта"
-              className="p-2 text-muted hover:text-rose-700 hover:bg-rose-50 rounded-xl transition-colors"
+              className="p-2 text-muted hover:text-rose-700 dark:hover:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/60 rounded-xl transition-colors"
             >
               <LogOut className="w-4 h-4" />
             </button>
@@ -266,7 +286,7 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             onClick={onOpenAuthModal}
-            className="px-3 py-1.5 bg-ink hover:bg-ink/90 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors"
+            className="px-3 py-1.5 bg-ink hover:bg-ink/90 text-canvas rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors"
           >
             <LogIn className="w-3.5 h-3.5" />
             <span>Войти</span>

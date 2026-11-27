@@ -11,16 +11,20 @@ describe('parseMarkdownToDocument — демонстрационный доку�
     expect(result.figuresCount).toBe(1);
     expect(result.formulasCount).toBe(1);
     expect(result.appendicesCount).toBe(1);
-    expect(result.sourcesCount).toBe(4);
+    expect(result.sourcesCount).toBe(8);
   });
 
   it('нумерует источники в порядке первого упоминания', () => {
     expect(result.citationMap.get('stosgau2018')).toBe(1);
     expect(result.bibliographySources.map((s) => s.citeKey)).toEqual([
       'stosgau2018',
-      'gost712003',
+      'gost70100',
       'milchin2003',
       'krylova2010',
+      'khazova2026',
+      'gaidel2018',
+      'wang2024',
+      'alzaiti2023',
     ]);
   });
 

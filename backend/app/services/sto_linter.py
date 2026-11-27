@@ -11,6 +11,7 @@ from app.services.sto_parser import (
     STRUCTURAL_HEADINGS,
     _is_fence_opener,
     detect_csv_delimiter,
+    normalize_dashes,
     parse_markdown_to_sto,
 )
 
@@ -253,6 +254,7 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
     state = _FenceState()
     table_lines: list[int] = []
     last_heading_level = 0
+    in_display_math = False
 
     for idx, raw_line in enumerate(lines):
         stripped = raw_line.strip()
@@ -292,6 +294,28 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
 
         if action != "outside":
             continue
+
+        if stripped.startswith("$$"):
+            if not (stripped.endswith("$$") and len(stripped) >= 4):
+                in_display_math = not in_display_math
+            continue
+        if in_display_math:
+            continue
+
+        dash_m = _LIST_ITEM_RE.match(raw_line)
+        dash_subject = dash_m.group(3) if dash_m else raw_line
+        if normalize_dashes(dash_subject) != dash_subject:
+            errors.append(
+                {
+                    "id": f"err_dash_{idx}",
+                    "line": idx + 1,
+                    "severity": "info",
+                    "category": "typography",
+                    "title": "Длинное тире вместо среднего",
+                    "message": "По СТО СГАУ и правилам русской типографики в тексте следует использовать среднее тире «–».",
+                    "ruleCode": "STO-3.2",
+                }
+            )
 
         # 1. Headings (STO 4.1.2, 4.1.5, 4.1.7)
         if stripped.startswith("#"):
@@ -525,6 +549,7 @@ def autofix_markdown(markdown: str) -> tuple[str, int]:
     lines = markdown.replace("\r\n", "\n").split("\n")
     out: list[str] = []
     state = _FenceState()
+    in_display_math = False
 
     for idx, raw_line in enumerate(lines):
         stripped = raw_line.strip()
@@ -557,11 +582,25 @@ def autofix_markdown(markdown: str) -> tuple[str, int]:
             out.append(raw_line)
             continue
 
+        if stripped.startswith("$$"):
+            if not (stripped.endswith("$$") and len(stripped) >= 4):
+                in_display_math = not in_display_math
+            out.append(raw_line)
+            continue
+
+        if in_display_math:
+            out.append(raw_line)
+            continue
+
         # Headings
         if stripped.startswith("#"):
             m = re.match(r"^(\s*#+\s*)(.*)$", raw_line)
             if m:
                 prefix, text = m.group(1), m.group(2).strip()
+                dashed = normalize_dashes(text)
+                if dashed != text:
+                    text = dashed
+                    changes += 1
                 if text.endswith("."):
                     text = text.rstrip(".")
                     changes += 1
@@ -576,6 +615,10 @@ def autofix_markdown(markdown: str) -> tuple[str, int]:
         fig_m = re.match(r"^!\[(.*)\]\((.+)\)$", stripped)
         if fig_m:
             title, src = fig_m.group(1).strip(), fig_m.group(2).strip()
+            dashed_title = normalize_dashes(title)
+            if dashed_title != title:
+                title = dashed_title
+                changes += 1
             if title.endswith("."):
                 title = title.rstrip(".")
                 changes += 1
@@ -587,6 +630,10 @@ def autofix_markdown(markdown: str) -> tuple[str, int]:
         if lm:
             leading_ws, marker, item_text = lm.group(1), lm.group(2), lm.group(3).strip()
             cur_indent = _indent_len(leading_ws)
+            dashed_item = normalize_dashes(item_text)
+            if dashed_item != item_text:
+                item_text = dashed_item
+                changes += 1
 
             # Add colon to preceding intro line if needed
             prev_idx = len(out) - 1
@@ -635,6 +682,10 @@ def autofix_markdown(markdown: str) -> tuple[str, int]:
             out.append(f"{leading_ws}{marker} {item_text}")
             continue
 
+        normalized_line = normalize_dashes(raw_line)
+        if normalized_line != raw_line:
+            raw_line = normalized_line
+            changes += 1
         out.append(raw_line)
 
     return "\n".join(out), changes

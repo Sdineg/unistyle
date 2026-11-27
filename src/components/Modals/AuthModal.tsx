@@ -97,19 +97,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
         </div>
 
         {tab === 'login' && (
-          <div className="p-3 bg-brand-50 border border-brand-200 rounded-xl flex items-center justify-between gap-3">
-            <div className="text-xs text-brand-900">
+          <div className="p-3 bg-brand-50 dark:bg-brand-950/50 border border-brand-200 dark:border-brand-800 rounded-xl flex items-center justify-between gap-3">
+            <div className="text-xs text-brand-900 dark:text-brand-200">
               <div className="font-semibold flex items-center gap-1">
-                <Sparkles className="w-3.5 h-3.5 text-brand-600" /> Тестовый аккаунт студента
+                <Sparkles className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" /> Тестовый аккаунт студента
               </div>
-              <div className="text-[11px] text-brand-700 font-mono mt-0.5">
+              <div className="text-[11px] text-brand-700 dark:text-brand-300 font-mono mt-0.5">
                 student@ssau.ru / Student123!
               </div>
             </div>
             <button
               type="button"
               onClick={fillDemoStudent}
-              className="px-2.5 py-1.5 bg-surface hover:bg-brand-100 text-brand-700 border border-brand-200 rounded-lg text-xs font-semibold shrink-0 transition-colors"
+              className="px-2.5 py-1.5 bg-surface hover:bg-brand-100 dark:hover:bg-brand-950 text-brand-700 dark:text-brand-300 border border-brand-200 dark:border-brand-800 rounded-lg text-xs font-semibold shrink-0 transition-colors"
             >
               Подставить
             </button>
@@ -117,7 +117,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
         )}
 
         {error && (
-          <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 flex items-center gap-2">
+          <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{error}</span>
           </div>

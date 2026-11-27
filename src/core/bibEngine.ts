@@ -1,4 +1,5 @@
 import { BibSource } from '../types/document';
+import { normalizeDashes } from './typography';
 
 function splitAuthors(raw?: string): string[] {
   if (!raw || !raw.trim()) return [];
@@ -6,6 +7,11 @@ function splitAuthors(raw?: string): string[] {
     .split(/[,;]+/)
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+function isEnglishBibSource(authors: string, title: string): boolean {
+  const sample = `${authors} ${title}`.trim();
+  return /[A-Za-z]/.test(sample) && !/[А-Яа-яЁё]/.test(sample);
 }
 
 function toHeadingAuthor(author: string): string {
@@ -34,12 +40,38 @@ function toRespAuthor(author: string): string {
   return `${initials} ${surname}`;
 }
 
+function formatAuthorHeaderAndResp(
+  authorsList: string[],
+  isEnglish: boolean
+): { headAuthor: string; respArea: string } {
+  if (authorsList.length === 0) {
+    return { headAuthor: '', respArea: '' };
+  }
+  if (authorsList.length <= 3) {
+    return {
+      headAuthor: `${toHeadingAuthor(authorsList[0])} `,
+      respArea: authorsList.map(toRespAuthor).join(', '),
+    };
+  }
+  if (authorsList.length === 4) {
+    return {
+      headAuthor: '',
+      respArea: authorsList.map(toRespAuthor).join(', '),
+    };
+  }
+  const etAl = isEnglish ? '[et al.]' : '[и др.]';
+  return {
+    headAuthor: '',
+    respArea: `${authorsList.slice(0, 3).map(toRespAuthor).join(', ')} ${etAl}`,
+  };
+}
+
 /**
- * Formats a bibliographic record strictly per GOST 7.1-2003 & STO SGAU 02068410-004-2018 (Appendix G).
+ * Formats a bibliographic record strictly per GOST 7.1-2003 / GOST R 7.0.100-2018 & STO SGAU.
  */
 export function formatStoBibRecord(source: BibSource): string {
   if (source.formattedText && source.formattedText.trim().length > 0) {
-    return source.formattedText.trim();
+    return normalizeDashes(source.formattedText.trim());
   }
 
   const authorsList = splitAuthors(source.authors);
@@ -49,24 +81,25 @@ export function formatStoBibRecord(source: BibSource): string {
   const publisher = (source.publisher || '').trim();
   const pages = (source.pages || '').trim();
   const url = (source.url || '').trim();
+  const doi = (source.doi || '').trim().replace(/^doi:\s*/i, '');
   const accessDate = (source.accessDate || '').trim();
   const journal = (source.journal || '').trim();
   const volume = (source.volume || '').trim();
   const issue = (source.issue || '').trim();
   const gostNumber = (source.gostNumber || '').trim();
 
+  const isEng = isEnglishBibSource(source.authors || '', title);
+  const { headAuthor, respArea } = formatAuthorHeaderAndResp(authorsList, isEng);
+
+  let result = '';
+
   switch (source.type) {
     case 'book': {
-      const parts: string[] = [];
-      if (authorsList.length >= 1 && authorsList.length <= 3) {
-        const head = toHeadingAuthor(authorsList[0]);
-        const resp = authorsList.map(toRespAuthor).join(', ');
-        parts.push(`${head} ${title} [Текст] / ${resp}.`);
-      } else if (authorsList.length > 3) {
-        parts.push(`${title} [Текст] / ${toRespAuthor(authorsList[0])} [и др.].`);
-      } else {
-        parts.push(`${title} [Текст].`);
-      }
+      const marker = isEng ? '' : ' [Текст]';
+      let base = `${headAuthor}${title}${marker}`;
+      if (respArea) base += ` / ${respArea}`;
+      base += '.';
+      const parts: string[] = [base];
 
       const pubParts: string[] = [];
       if (city && publisher) pubParts.push(`${city} : ${publisher}`);
@@ -80,44 +113,52 @@ export function formatStoBibRecord(source: BibSource): string {
         parts.push(`– ${pubParts.join('')}.`);
       }
       if (pages) {
-        parts.push(`– ${pages} с.`);
+        parts.push(`– ${pages} ${isEng ? 'p.' : 'с.'}`);
       }
-      return parts.join(' ');
+      if (doi) {
+        parts.push(`– DOI: ${doi}.`);
+      }
+      if (url) {
+        let u = `– URL: ${url}`;
+        if (accessDate) u += ` (дата обращения: ${accessDate}).`;
+        parts.push(u);
+      }
+      result = parts.join(' ');
+      break;
     }
 
     case 'article': {
-      let base = '';
-      if (authorsList.length >= 1 && authorsList.length <= 3) {
-        const head = toHeadingAuthor(authorsList[0]);
-        const resp = authorsList.map(toRespAuthor).join(', ');
-        base = `${head} ${title} [Текст] / ${resp}`;
-      } else if (authorsList.length > 3) {
-        base = `${title} [Текст] / ${toRespAuthor(authorsList[0])} [и др.]`;
-      } else {
-        base = `${title} [Текст]`;
-      }
+      const marker = isEng ? '' : ' [Текст]';
+      let base = `${headAuthor}${title}${marker}`;
+      if (respArea) base += ` / ${respArea}`;
 
-      let res = journal ? `${base} // ${journal}.` : `${base}.`;
+      let res = base;
+      if (doi) {
+        res += `. – DOI: ${doi}`;
+      }
+      res += journal ? ` // ${journal}.` : doi ? '.' : '.';
       if (year) res += ` – ${year}.`;
-      if (volume && issue) res += ` – Т. ${volume}, № ${issue}.`;
-      else if (volume) res += ` – Т. ${volume}.`;
-      else if (issue) res += ` – № ${issue}.`;
-      if (pages) res += ` – С. ${pages}.`;
-      return res;
+      const volLabel = isEng ? 'Vol.' : 'Т.';
+      const issLabel = isEng ? 'No.' : '№';
+      const pageLabel = isEng ? 'P.' : 'С.';
+      if (volume && issue) res += ` – ${volLabel} ${volume}, ${issLabel} ${issue}.`;
+      else if (volume) res += ` – ${volLabel} ${volume}.`;
+      else if (issue) res += ` – ${issLabel} ${issue}.`;
+      if (pages) res += ` – ${pageLabel} ${pages}.`;
+      if (url) {
+        res += ` – URL: ${url}`;
+        if (accessDate) res += ` (дата обращения: ${accessDate}).`;
+        else if (!res.endsWith('.')) res += '.';
+      }
+      result = res;
+      break;
     }
 
     case 'web': {
-      let res = '';
-      if (authorsList.length >= 1 && authorsList.length <= 3) {
-        const head = toHeadingAuthor(authorsList[0]);
-        const resp = authorsList.map(toRespAuthor).join(', ');
-        res = `${head} ${title} [Электронный ресурс] / ${resp}`;
-      } else if (authorsList.length > 3) {
-        res = `${title} [Электронный ресурс] / ${toRespAuthor(authorsList[0])} [и др.]`;
-      } else {
-        res = `${title} [Электронный ресурс]`;
-      }
-
+      const marker = ' [Электронный ресурс]';
+      let res = `${headAuthor}${title}${marker}`;
+      if (respArea) res += ` / ${respArea}`;
+      if (doi) res += `. – DOI: ${doi}`;
       if (journal) res += ` // ${journal}.`;
       if (city || year) {
         const loc = [city, year].filter(Boolean).join(', ');
@@ -126,7 +167,8 @@ export function formatStoBibRecord(source: BibSource): string {
       if (url) res += ` – URL: ${url}`;
       if (accessDate) res += ` (дата обращения: ${accessDate}).`;
       else if (!res.endsWith('.')) res += '.';
-      return res;
+      result = res;
+      break;
     }
 
     case 'gost': {
@@ -143,7 +185,8 @@ export function formatStoBibRecord(source: BibSource): string {
       if (locParts.length > 0) res += `. – ${locParts.join('')}.`;
       else res += '.';
       if (pages) res += ` – ${pages} с.`;
-      return res;
+      result = res;
+      break;
     }
 
     case 'legislation': {
@@ -152,12 +195,15 @@ export function formatStoBibRecord(source: BibSource): string {
       if (journal) res += ` // ${journal}.`;
       else if (url) res += ` // URL: ${url}.`;
       else res += '.';
-      return res;
+      result = res;
+      break;
     }
 
     default:
-      return `${title} [Текст].`;
+      result = `${title} [Текст].`;
   }
+
+  return normalizeDashes(result);
 }
 
 export const formatGostBibRecord = formatStoBibRecord;
@@ -210,6 +256,7 @@ export function parseBibBlock(content: string): BibSource[] {
         else if (key === 'publisher') currentSource.publisher = val;
         else if (key === 'pages') currentSource.pages = val;
         else if (key === 'url') currentSource.url = val;
+        else if (key === 'doi') currentSource.doi = val;
         else if (key === 'accessDate' || key === 'access_date') currentSource.accessDate = val;
         else if (key === 'journal') currentSource.journal = val;
         else if (key === 'volume') currentSource.volume = val;

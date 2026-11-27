@@ -43,6 +43,20 @@ import { Edit3, Eye, Sparkles, CheckCircle2, AlertCircle, UploadCloud, X } from 
 
 const GUEST_MD_KEY = 'sniudoc_guest_markdown';
 const GUEST_TITLE_KEY = 'sniudoc_guest_title_config';
+const THEME_KEY = 'sniudoc_theme';
+
+function getInitialTheme(): 'light' | 'dark' {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+      return 'dark';
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'light';
+}
 
 // Undo/redo: at most 100 snapshots; continuous typing is merged into one step
 // until there is a pause longer than TYPING_COALESCE_MS.
@@ -118,6 +132,20 @@ export const App: React.FC = () => {
   );
   const [autosaveConflict, setAutosaveConflict] = useState<boolean>(false);
   const [serverLintErrors, setServerLintErrors] = useState<LintMessage[] | null>(null);
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => getInitialTheme());
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
 
   const skipNextAutosaveRef = useRef<boolean>(false);
   const insertAtCursorRef = useRef<((snippet: string) => void) | null>(null);
@@ -903,13 +931,15 @@ export const App: React.FC = () => {
         onDownloadDocx={handlePrimaryDocxAction}
         onResetToDefault={handleResetToDefault}
         isGeneratingDocx={isGeneratingDocx}
+        theme={theme}
+        onToggleTheme={toggleTheme}
       />
 
       {/* Persistent Version Conflict Recovery Banner */}
       {autosaveConflict && isAuthenticated && activeProjectId && (
-        <div className="bg-rose-50 border-b border-rose-200 px-4 py-2 flex flex-wrap items-center justify-between gap-3 text-xs shrink-0">
-          <div className="flex items-center gap-2 text-rose-900 font-medium">
-            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+        <div className="bg-rose-50 dark:bg-rose-950/50 border-b border-rose-200 dark:border-rose-800 px-4 py-2 flex flex-wrap items-center justify-between gap-3 text-xs shrink-0">
+          <div className="flex items-center gap-2 text-rose-900 dark:text-rose-200 font-medium">
+            <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
             <span>
               Проект изменён в другой вкладке. Автосохранение остановлено, чтобы не затереть чужие правки.
             </span>
@@ -918,7 +948,7 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={() => loadServerProject(activeProjectId, false)}
-              className="px-3 py-1 bg-white hover:bg-rose-100 text-rose-900 border border-rose-300 rounded-lg font-bold transition-colors"
+              className="px-3 py-1 bg-surface hover:bg-rose-100 dark:hover:bg-rose-950 text-rose-900 dark:text-rose-200 border border-rose-300 dark:border-rose-700 rounded-lg font-bold transition-colors"
             >
               Загрузить с сервера
             </button>
@@ -935,9 +965,9 @@ export const App: React.FC = () => {
 
       {/* Optional Guest Draft Import Banner */}
       {showImportDraftBanner && isAuthenticated && (
-        <div className="bg-brand-50 border-b border-brand-200 px-4 py-2 flex items-center justify-between gap-3 text-xs shrink-0">
-          <div className="flex items-center gap-2 text-brand-900 font-medium">
-            <UploadCloud className="w-4 h-4 text-brand-600 shrink-0" />
+        <div className="bg-brand-50 dark:bg-brand-950/50 border-b border-brand-200 dark:border-brand-800 px-4 py-2 flex items-center justify-between gap-3 text-xs shrink-0">
+          <div className="flex items-center gap-2 text-brand-900 dark:text-brand-200 font-medium">
+            <UploadCloud className="w-4 h-4 text-brand-600 dark:text-brand-400 shrink-0" />
             <span>Обнаружен гостевой черновик документа. Перенести его в ваш Личный кабинет?</span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -951,7 +981,7 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowImportDraftBanner(false)}
-              className="p-1 text-brand-700 hover:bg-brand-100 rounded-lg"
+              className="p-1 text-brand-700 dark:text-brand-300 hover:bg-brand-100 dark:hover:bg-brand-900/50 rounded-lg"
             >
               <X className="w-4 h-4" />
             </button>
@@ -1000,7 +1030,7 @@ export const App: React.FC = () => {
               onClick={() => setMobileTab('editor')}
               className={`flex-1 py-2 text-xs font-bold flex items-center justify-center gap-1.5 ${
                 mobileTab === 'editor'
-                  ? 'border-b-2 border-brand-600 text-brand-700 bg-brand-50/40'
+                  ? 'border-b-2 border-brand-600 text-brand-700 dark:text-brand-300 bg-brand-50/40 dark:bg-brand-950/40'
                   : 'text-muted'
               }`}
             >
@@ -1011,7 +1041,7 @@ export const App: React.FC = () => {
               onClick={() => setMobileTab('preview')}
               className={`flex-1 py-2 text-xs font-bold flex items-center justify-center gap-1.5 ${
                 mobileTab === 'preview'
-                  ? 'border-b-2 border-brand-600 text-brand-700 bg-brand-50/40'
+                  ? 'border-b-2 border-brand-600 text-brand-700 dark:text-brand-300 bg-brand-50/40 dark:bg-brand-950/40'
                   : 'text-muted'
               }`}
             >
@@ -1172,7 +1202,7 @@ export const App: React.FC = () => {
 
       {/* Toast Notification */}
       {toast && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-ink text-white shadow-float px-4 py-2.5 rounded-full flex items-center gap-2 text-xs font-semibold animate-slideUp">
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-ink text-canvas shadow-float px-4 py-2.5 rounded-full flex items-center gap-2 text-xs font-semibold animate-slideUp">
           {toast.type === 'success' ? (
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
           ) : toast.type === 'error' ? (

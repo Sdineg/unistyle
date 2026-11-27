@@ -4,6 +4,7 @@ import { paginateBlocks, ParseResult } from '../core/parser';
 import { TitlePageConfig, DocumentSettings, ParsedBlock } from '../types/document';
 import { formatStoBibRecord } from '../core/bibEngine';
 import { formatTableCaption } from '../core/tableCaption';
+import { formatTocTitle, isExcludedFromToc, normalizeDashes } from '../core/typography';
 import { sanitizeHtml } from '../core/sanitizeHtml';
 import { apiFetchAssetBlobUrl } from '../api/client';
 import { ZoomIn, ZoomOut, Maximize2, Printer } from 'lucide-react';
@@ -129,18 +130,18 @@ const FormattedInlineText: React.FC<{ text: string; citationMap: Map<string, num
               if (sub.startsWith('**') && sub.endsWith('**')) {
                 return (
                   <strong key={sIdx} className="font-bold">
-                    {sub.slice(2, -2)}
+                    {normalizeDashes(sub.slice(2, -2))}
                   </strong>
                 );
               }
               if (sub.startsWith('*') && sub.endsWith('*')) {
                 return (
                   <em key={sIdx} className="italic">
-                    {sub.slice(1, -1)}
+                    {normalizeDashes(sub.slice(1, -1))}
                   </em>
                 );
               }
-              return <span key={sIdx}>{sub}</span>;
+              return <span key={sIdx}>{normalizeDashes(sub)}</span>;
             })}
           </span>
         );
@@ -156,6 +157,52 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [zoomLevel, setZoomLevel] = useState<number>(80);
   const paginated = paginateBlocks(parseResult.blocks, titleConfig.enabled);
   const headingPageMap = paginated.headingPages;
+  const blockPageMap = new Map<string, number>();
+  let bibliographyPageNo: number | undefined;
+  paginated.pages.forEach((pageBlocks, pIdx) => {
+    const pNo = titleConfig.enabled ? pIdx + 2 : pIdx + 1;
+    for (const blk of pageBlocks) {
+      if (blk.type === 'bibliography') {
+        bibliographyPageNo = pNo;
+      } else if ('id' in blk && blk.id) {
+        blockPageMap.set(blk.id, pNo);
+      }
+    }
+  });
+
+  const tocIndex = parseResult.blocks.findIndex((b) => b.type === 'toc');
+  const tocEntries: { title: string; level: number; page?: number }[] = [];
+  const startIdx = tocIndex >= 0 ? tocIndex + 1 : 0;
+  for (let idx = startIdx; idx < parseResult.blocks.length; idx++) {
+    const blk = parseResult.blocks[idx];
+    if (blk.type === 'heading') {
+      if (isExcludedFromToc(blk.text)) continue;
+      const title = blk.isStructural
+        ? formatTocTitle(blk.text, true)
+        : blk.number
+        ? `${blk.number} ${normalizeDashes(formatTocTitle(blk.text, false))}`
+        : normalizeDashes(formatTocTitle(blk.text, false));
+      tocEntries.push({
+        title,
+        level: Math.min(Math.max(blk.level, 1), 3),
+        page: headingPageMap.get(blk.id),
+      });
+    } else if (blk.type === 'bibliography' && !blk.headingAlreadyRendered) {
+      tocEntries.push({
+        title: 'Список использованных источников',
+        level: 1,
+        page: bibliographyPageNo,
+      });
+    } else if (blk.type === 'appendix') {
+      tocEntries.push({
+        title: normalizeDashes(
+          blk.title ? `Приложение ${blk.letter}. ${blk.title}` : `Приложение ${blk.letter}`
+        ),
+        level: 1,
+        page: blockPageMap.get(blk.id),
+      });
+    }
+  }
 
   const pages: { id: string; pageNumber: number; blocks: ParsedBlock[]; isTitlePage?: boolean }[] = [];
 
@@ -346,7 +393,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                   </div>
                 )
               ) : (
-                <div className="space-y-3">
+                <div className="leading-[1.5]">
                   {page.blocks.map((block, bIdx) => {
                     switch (block.type) {
                       case 'heading': {
@@ -356,39 +403,33 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                             key={bIdx}
                             className={`font-bold text-black ${
                               block.isStructural
-                                ? 'text-center uppercase text-[14pt] mt-2 mb-4'
+                                ? 'text-center uppercase text-[14pt] mb-3'
                                 : isH1
-                                ? 'text-left text-[14pt] indent-[1.25cm] mt-2 mb-3'
-                                : 'text-left text-[14pt] indent-[1.25cm] mt-4 mb-2'
+                                ? 'text-left text-[14pt] indent-[1.25cm] mb-3'
+                                : 'text-left text-[14pt] indent-[1.25cm] mt-3 mb-2'
                             }`}
                           >
                             {block.isStructural
-                              ? block.text.toUpperCase()
+                              ? formatTocTitle(block.text, true)
                               : block.number
-                              ? `${block.number} ${block.text}`
-                              : block.text}
+                              ? `${block.number} ${normalizeDashes(formatTocTitle(block.text, false))}`
+                              : normalizeDashes(formatTocTitle(block.text, false))}
                           </div>
                         );
                       }
 
                       case 'toc': {
                         return (
-                          <div key={bIdx} className="mb-6">
-                            <div className="text-center font-bold uppercase text-[14pt] mb-5">
+                          <div key={bIdx} className="mb-4">
+                            <div className="text-center font-bold uppercase text-[14pt] mb-4">
                               СОДЕРЖАНИЕ
                             </div>
-                            <div className="space-y-1.5 text-[14pt]">
-                              {parseResult.headings.map((h, hIdx) => {
-                                const title = h.isStructural
-                                  ? h.text.toUpperCase()
-                                  : h.number
-                                  ? `${h.number} ${h.text}`
-                                  : h.text;
-
+                            <div className="space-y-1 text-[14pt] leading-[1.3]">
+                              {tocEntries.map((entry, hIdx) => {
                                 const indentClass =
-                                  h.level === 1
+                                  entry.level === 1
                                     ? 'font-normal'
-                                    : h.level === 2
+                                    : entry.level === 2
                                     ? 'pl-6 font-normal'
                                     : 'pl-12 font-normal text-[13pt]';
 
@@ -397,10 +438,10 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                                     key={hIdx}
                                     className={`flex items-baseline justify-between ${indentClass}`}
                                   >
-                                    <span className="pr-2 bg-white relative z-10">{title}</span>
+                                    <span className="pr-2 bg-white relative z-10">{entry.title}</span>
                                     <span className="flex-1 border-b border-dotted border-slate-500 mx-1 mb-1"></span>
-                                    <span className="pl-2 text-[12pt]">
-                                      {headingPageMap.get(h.id) ?? hIdx + (titleConfig.enabled ? 2 : 1)}
+                                    <span className="pl-2 text-[14pt]">
+                                      {entry.page ?? hIdx + (titleConfig.enabled ? 2 : 1)}
                                     </span>
                                   </div>
                                 );
@@ -414,7 +455,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                         return (
                           <p
                             key={bIdx}
-                            className="indent-[1.25cm] leading-[1.5] text-[14pt] text-justify text-black"
+                            className="indent-[1.25cm] leading-[1.5] text-[14pt] text-justify text-black m-0"
                           >
                             <FormattedInlineText
                               text={block.text}
@@ -427,16 +468,16 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                       case 'bullet-list':
                       case 'numbered-list': {
                         return (
-                          <div key={bIdx} className="space-y-1 my-1">
+                          <div key={bIdx}>
                             {block.items.map((item, itemIdx) => {
                               const extraLeftCm = (item.indentLevel || 0) * 0.6;
                               return (
                                 <p
                                   key={itemIdx}
                                   style={{ paddingLeft: `${extraLeftCm}cm` }}
-                                  className="indent-[1.25cm] text-justify text-[14pt] leading-[1.5]"
+                                  className="indent-[1.25cm] text-justify text-[14pt] leading-[1.5] m-0"
                                 >
-                                  <span>{item.prefix || '-'} </span>
+                                  <span>{normalizeDashes(item.prefix || '–')} </span>
                                   <FormattedInlineText
                                     text={item.text}
                                     citationMap={parseResult.citationMap}
@@ -453,7 +494,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                           <div key={bIdx} className="my-5">
                             {/* STO 6.2.4: left-aligned without paragraph indent */}
                             <div className="text-left text-[14pt] mb-1.5 font-normal text-black">
-                              {formatTableCaption(block)}
+                              {normalizeDashes(formatTableCaption(block))}
                             </div>
                             <div className="overflow-x-auto">
                               <table
@@ -473,7 +514,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                                             }}
                                             className="border border-black px-2.5 py-1.5 font-bold text-center"
                                           >
-                                            {h || '-'}
+                                            {normalizeDashes(h || '-')}
                                           </th>
                                         );
                                       })}
@@ -491,7 +532,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                                             style={{ textAlign: conf?.align || 'left' }}
                                             className="border border-black px-2.5 py-1"
                                           >
-                                            {cell || '-'}
+                                            {normalizeDashes(cell || '-')}
                                           </td>
                                         );
                                       })}
@@ -511,7 +552,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                               <AuthenticatedImage src={block.src} alt={block.title} />
                             </div>
                             <div className="mt-2 text-center text-[14pt] font-normal text-black">
-                              Рисунок {block.figureNumber} – {block.title}
+                              {normalizeDashes(`Рисунок ${block.figureNumber} – ${block.title}`)}
                             </div>
                           </div>
                         );
@@ -537,17 +578,19 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
                       case 'appendix': {
                         return (
-                          <div key={bIdx} className="my-4 space-y-2.5">
-                            <div className="text-center font-bold uppercase text-[14pt]">
+                          <div key={bIdx} className="mb-3">
+                            <div className="text-center font-bold uppercase text-[14pt] mb-1">
                               ПРИЛОЖЕНИЕ {block.letter}
                             </div>
-                            <div className="text-center italic text-[14pt]">
+                            <div className="text-center italic text-[14pt] mb-1">
                               ({block.appendixType})
                             </div>
                             {block.title && (
-                              <div className="text-center font-bold text-[14pt]">{block.title}</div>
+                              <div className="text-center font-bold text-[14pt] mb-3">
+                                {normalizeDashes(block.title)}
+                              </div>
                             )}
-                            <div className="indent-[1.25cm] text-justify text-[14pt] leading-[1.5] mt-3 whitespace-pre-line">
+                            <div className="indent-[1.25cm] text-justify text-[14pt] leading-[1.5] whitespace-pre-line">
                               <FormattedInlineText
                                 text={block.content}
                                 citationMap={parseResult.citationMap}
@@ -559,17 +602,17 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
                       case 'bibliography': {
                         return (
-                          <div key={bIdx} className="my-4 space-y-2.5">
+                          <div key={bIdx}>
                             {!block.headingAlreadyRendered && (
-                              <div className="text-center font-bold uppercase text-[14pt] mb-4">
+                              <div className="text-center font-bold uppercase text-[14pt] mb-3">
                                 СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ
                               </div>
                             )}
-                            <div className="space-y-1.5 text-[14pt] leading-[1.5]">
+                            <div className="text-[14pt] leading-[1.5]">
                               {block.sources.map((src, srcIdx) => (
-                                <div key={src.id} className="indent-[1.25cm] text-justify">
+                                <div key={src.id} className="indent-[1.25cm] text-justify m-0">
                                   {/* STO 5.9.1: Arabic number WITHOUT dot */}
-                                  {srcIdx + 1} {formatStoBibRecord(src)}
+                                  {normalizeDashes(`${srcIdx + 1} ${formatStoBibRecord(src)}`)}
                                 </div>
                               ))}
                             </div>

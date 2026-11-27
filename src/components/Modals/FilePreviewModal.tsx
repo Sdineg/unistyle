@@ -87,12 +87,12 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({ file, onClos
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-3 bg-canvas border border-line rounded-xl px-4 py-2.5">
           <div className="text-xs text-muted flex items-center gap-3">
-            <span className="uppercase font-bold px-2 py-0.5 rounded bg-brand-50 text-brand-700 border border-brand-200">
+            <span className="uppercase font-bold px-2 py-0.5 rounded bg-brand-50 dark:bg-brand-950/60 text-brand-700 dark:text-brand-300 border border-brand-200 dark:border-brand-800">
               {file?.file_format}
             </span>
             <span>{(file ? file.size_bytes / 1024 : 0).toFixed(1)} КБ</span>
             {file && file.has_pdf_preview && file.file_format === 'docx' && (
-              <span className="text-emerald-700 font-medium">PDF-рендер (LibreOffice)</span>
+              <span className="text-emerald-700 dark:text-emerald-300 font-medium">PDF-рендер (LibreOffice)</span>
             )}
           </div>
           <button
@@ -111,7 +111,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({ file, onClos
         </div>
 
         {downloadError && (
-          <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 flex items-center gap-2">
+          <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{downloadError}</span>
           </div>
@@ -125,7 +125,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({ file, onClos
         )}
 
         {error && (
-          <div className="p-4 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 flex items-center gap-2">
+          <div className="p-4 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{error}</span>
           </div>

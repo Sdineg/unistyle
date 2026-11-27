@@ -217,7 +217,7 @@ export const TitlePageModal: React.FC<TitlePageModalProps> = ({
                       htmlFor="docx-title-upload"
                       className="cursor-pointer flex flex-col items-center justify-center space-y-2.5"
                     >
-                      <div className="w-11 h-11 rounded-full bg-brand-50 text-brand-600 flex items-center justify-center border border-brand-200">
+                      <div className="w-11 h-11 rounded-full bg-brand-50 dark:bg-brand-950/60 text-brand-600 dark:text-brand-400 flex items-center justify-center border border-brand-200 dark:border-brand-800">
                         {uploading ? <Loader2 className="w-5 h-5 animate-spin" /> : <FileUp className="w-5 h-5" />}
                       </div>
                       <div className="text-sm font-bold text-ink">
@@ -233,7 +233,7 @@ export const TitlePageModal: React.FC<TitlePageModalProps> = ({
                 )}
 
                 {uploadError && (
-                  <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700">
+                  <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-700 dark:text-rose-300">
                     {uploadError}
                   </div>
                 )}

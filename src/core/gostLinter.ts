@@ -6,6 +6,7 @@ import {
   type CsvDelimiter,
 } from './csvTableParser';
 import { ParseResult, STRUCTURAL_HEADINGS, isFenceOpener } from './parser';
+import { normalizeDashes } from './typography';
 
 const FORBIDDEN_RU_LETTERS = new Set(['Ё', 'З', 'Й', 'О', 'Ч', 'Ь', 'Ъ', 'Ы']);
 const LIST_ITEM_RE = /^(\s*)([-*•—]|(?:\d+|[а-яёa-z])[\.\)])\s+(.*)$/i;
@@ -30,6 +31,7 @@ export function lintDocument(markdown: string, parseResult: ParseResult): LintMe
   let fenceClosedAhead = false;
   let tableCounter = 0;
   let lastHeadingLevel = 0;
+  let inDisplayMath = false;
 
   // Valid close means the first exact `:::` comes before any new opener.
   const hasValidCloseAhead = (fromIdx: number): boolean => {
@@ -114,6 +116,27 @@ export function lintDocument(markdown: string, parseResult: ParseResult): LintMe
     }
 
     if (inFence) continue;
+
+    if (line.startsWith('$$')) {
+      if (!(line.endsWith('$$') && line.length >= 4)) {
+        inDisplayMath = !inDisplayMath;
+      }
+      continue;
+    }
+    if (inDisplayMath) continue;
+
+    const dashSubject = rawLine.match(LIST_ITEM_RE)?.[3] ?? rawLine;
+    if (normalizeDashes(dashSubject) !== dashSubject) {
+      errors.push({
+        id: `err_dash_${idx}`,
+        line: idx + 1,
+        severity: 'info',
+        category: 'typography',
+        title: 'Длинное тире вместо среднего',
+        message: 'По СТО СГАУ и правилам русской типографики в тексте следует использовать среднее тире «–».',
+        ruleCode: 'STO-3.2',
+      });
+    }
 
     if (line.startsWith(':::table')) {
       const hasClose = hasValidCloseAhead(idx);

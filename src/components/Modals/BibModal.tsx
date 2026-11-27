@@ -263,7 +263,7 @@ export const BibModal: React.FC<BibModalProps> = ({
                     onClick={() => setType(t.id)}
                     className={`p-2.5 rounded-xl border flex flex-col items-center justify-center gap-1.5 transition-all text-xs font-semibold ${
                       active
-                        ? 'border-brand-600 bg-brand-50 text-brand-700'
+                        ? 'border-brand-600 bg-brand-50 dark:bg-brand-950/60 text-brand-700 dark:text-brand-300'
                         : 'border-line bg-canvas text-muted hover:text-ink hover:bg-subtle'
                     }`}
                   >

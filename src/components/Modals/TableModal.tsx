@@ -119,12 +119,12 @@ export const TableModal: React.FC<TableModalProps> = ({ isOpen, onClose, onInser
         </div>
 
         {headers.length > 0 && (
-          <div className="border border-line rounded-xl overflow-hidden bg-white">
+          <div className="border border-line rounded-xl overflow-hidden bg-surface">
             <div className="px-3 py-1.5 bg-canvas border-b border-line text-[11px] font-semibold text-muted">
               Предпросмотр таблицы ({fontSize} pt)
             </div>
-            <div className="p-3 overflow-x-auto">
-              <table className="w-full border-collapse border border-black font-gost" style={{ fontSize: `${fontSize}pt` }}>
+            <div className="p-3 overflow-x-auto bg-white text-black">
+              <table className="w-full border-collapse border border-black font-gost text-black" style={{ fontSize: `${fontSize}pt` }}>
                 <thead>
                   <tr>
                     {headers.map((h, i) => (

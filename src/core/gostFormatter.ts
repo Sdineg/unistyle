@@ -6,6 +6,7 @@ import {
   type CsvDelimiter,
 } from './csvTableParser';
 import { STRUCTURAL_HEADINGS, isFenceOpener } from './parser';
+import { normalizeDashes } from './typography';
 
 const LIST_ITEM_RE = /^(\s*)([-*•—]|(?:\d+|[а-яёa-z])[\.\)])\s+(.*)$/i;
 
@@ -68,6 +69,7 @@ export function autoFixDocumentMarkdown(markdown: string): {
   let tableDelimiter: CsvDelimiter = ',';
   let fenceOpener: 'appendix' | 'other' | null = null;
   let fenceClosedAhead = false;
+  let inDisplayMath = false;
 
   // Valid close means the first exact `:::` comes before any new opener.
   const hasValidCloseAhead = (fromIdx: number): boolean => {
@@ -195,12 +197,30 @@ export function autoFixDocumentMarkdown(markdown: string): {
       continue;
     }
 
+    if (trimmed.startsWith('$$')) {
+      if (!(trimmed.endsWith('$$') && trimmed.length >= 4)) {
+        inDisplayMath = !inDisplayMath;
+      }
+      resultLines.push(line);
+      continue;
+    }
+
+    if (inDisplayMath) {
+      resultLines.push(line);
+      continue;
+    }
+
     // 1. Headings
     if (trimmed.startsWith('#')) {
       const match = line.match(/^(\s*#+\s*)(.*)$/);
       if (match) {
         const prefix = match[1];
         let text = match[2].trim();
+        const dashed = normalizeDashes(text);
+        if (dashed !== text) {
+          text = dashed;
+          changesCount++;
+        }
         if (text.endsWith('.')) {
           text = text.replace(/\.+$/, '');
           changesCount++;
@@ -221,11 +241,16 @@ export function autoFixDocumentMarkdown(markdown: string): {
     if (figMatch) {
       let figTitle = figMatch[1].trim();
       const figSrc = figMatch[2].trim();
-      if (figTitle.endsWith('.')) {
-        figTitle = figTitle.replace(/\.+$/, '');
-        line = `![${figTitle}](${figSrc})`;
+      const dashedTitle = normalizeDashes(figTitle);
+      if (dashedTitle !== figTitle) {
+        figTitle = dashedTitle;
         changesCount++;
       }
+      if (figTitle.endsWith('.')) {
+        figTitle = figTitle.replace(/\.+$/, '');
+        changesCount++;
+      }
+      line = `![${figTitle}](${figSrc})`;
       resultLines.push(line);
       continue;
     }
@@ -237,6 +262,12 @@ export function autoFixDocumentMarkdown(markdown: string): {
       let marker = lm[2];
       let itemText = lm[3].trim();
       const curIndent = indentLen(leadingWs);
+
+      const dashedItem = normalizeDashes(itemText);
+      if (dashedItem !== itemText) {
+        itemText = dashedItem;
+        changesCount++;
+      }
 
       let prevIdx = resultLines.length - 1;
       while (prevIdx >= 0 && !resultLines[prevIdx].trim()) {
@@ -292,6 +323,11 @@ export function autoFixDocumentMarkdown(markdown: string): {
       continue;
     }
 
+    const normalizedLine = normalizeDashes(line);
+    if (normalizedLine !== line) {
+      line = normalizedLine;
+      changesCount++;
+    }
     resultLines.push(line);
   }
 

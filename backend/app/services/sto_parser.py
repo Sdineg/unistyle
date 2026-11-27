@@ -32,6 +32,90 @@ _LIST_NUM_RE = re.compile(r"^(\s*)(\d+|[а-яёa-z])([\.\)])\s+(.*)$", re.IGNORE
 _IMG_RE = re.compile(r"^!\[([^\]]*)\]\((.+)\)$")
 _CITE_RE = re.compile(r"\[@([a-zA-Z0-9_-]+)\]")
 
+_EN_DASH = "\u2013"
+_TOC_EXCLUDED_HEADINGS = frozenset({"РЕФЕРАТ", "АННОТАЦИЯ", "СОДЕРЖАНИЕ"})
+_UPPERCASE_ACRONYMS = frozenset(
+    {
+        "СТО", "СГАУ", "ГОСТ", "ВКР", "НИР", "DOCX", "PDF", "ZIP", "API", "URL",
+        "DOI", "CNN", "LSTM", "RNN", "BERT", "SVM", "ЭКГ", "МРТ", "КТ", "ИИ",
+        "РФ", "SQL", "JSON", "XML", "SVG", "PNG", "HTML", "CSS", "HTTP", "JWT",
+        "RBAC", "CSP", "3D", "2D", "STL", "A4", "А4", "AI", "ML", "NLP",
+    }
+)
+_PRESERVED_CASE_TOKENS = {
+    "LATEX": "LaTeX",
+    "MARKDOWN": "Markdown",
+    "FASTAPI": "FastAPI",
+    "POSTGRESQL": "PostgreSQL",
+    "LIBREOFFICE": "LibreOffice",
+    "KATEX": "KaTeX",
+    "WORD": "Word",
+}
+_DASH_SEGMENT_RE = re.compile(
+    r"(\$\$[\s\S]*?\$\$|(?<!\\)\$(?!\s)[^$\n]+?(?<!\s)\$(?!\d)|data:image/[^\s)]+|https?://\S+)"
+)
+
+
+def normalize_dashes(text: str) -> str:
+    """Replace em-dashes, horizontal bars, figure dashes and spaced '--'/'---' with en-dash '–'."""
+    if not text:
+        return text
+    parts = _DASH_SEGMENT_RE.split(text)
+    for idx in range(0, len(parts), 2):
+        part = re.sub(r"[\u2014\u2015\u2012]", _EN_DASH, parts[idx])
+        part = re.sub(r"([ \t])---?(?=[ \t]|$)", lambda m: f"{m.group(1)}{_EN_DASH}", part)
+        parts[idx] = part
+    return "".join(parts)
+
+
+def is_excluded_from_toc(heading_text: str) -> bool:
+    """Return True if a heading is excluded from the TOC (РЕФЕРАТ, АННОТАЦИЯ, СОДЕРЖАНИЕ)."""
+    return heading_text.strip().rstrip(".").upper() in _TOC_EXCLUDED_HEADINGS
+
+
+def format_toc_title(text: str, is_structural: bool = False) -> str:  # noqa: ARG001
+    """Format an ALL-CAPS heading into Sentence case for TOC while keeping acronyms intact."""
+    clean = text.strip().rstrip(".")
+    if not clean:
+        return ""
+    has_lower = any(ch.isalpha() and ch.islower() for ch in clean)
+    has_upper = any(ch.isalpha() and ch.isupper() for ch in clean)
+    if has_lower or not has_upper:
+        return clean
+
+    is_first_word = True
+    out_chunks: list[str] = []
+    for chunk in re.split(r"(\s+)", clean):
+        if not chunk or chunk.isspace():
+            out_chunks.append(chunk)
+            continue
+        sub_out: list[str] = []
+        for sub in re.split(r"(-|\u2013)", chunk):
+            if sub in ("-", _EN_DASH, ""):
+                sub_out.append(sub)
+                continue
+            m = re.match(r"^([^A-Za-zА-Яа-яЁё0-9]*)(.*?)([^A-Za-zА-Яа-яЁё0-9]*)$", sub)
+            if not m or not m.group(2):
+                sub_out.append(sub)
+                continue
+            lead, core, trail = m.group(1), m.group(2), m.group(3)
+            upper_core = core.upper()
+            had_letter = any(ch.isalpha() for ch in core)
+            was_first = is_first_word and had_letter
+            if had_letter:
+                is_first_word = False
+
+            if upper_core in _PRESERVED_CASE_TOKENS:
+                sub_out.append(f"{lead}{_PRESERVED_CASE_TOKENS[upper_core]}{trail}")
+            elif upper_core in _UPPERCASE_ACRONYMS:
+                sub_out.append(f"{lead}{upper_core}{trail}")
+            else:
+                low = core.lower()
+                fmt = (low[0].upper() + low[1:]) if was_first else low
+                sub_out.append(f"{lead}{fmt}{trail}")
+        out_chunks.append("".join(sub_out))
+    return "".join(out_chunks)
+
 
 def detect_csv_delimiter(sample: str) -> str:
     """Detect ',' or ';' CSV delimiter; fall back to the more frequent one."""
@@ -115,6 +199,7 @@ class BibEntry:
     publisher: str = ""
     pages: str = ""
     url: str = ""
+    doi: str = ""
     access_date: str = ""
     journal: str = ""
     volume: str = ""
@@ -177,10 +262,28 @@ def _to_resp_author(author: str) -> str:
     return f"{initials} {surname}"
 
 
+def _is_english_bib_source(authors: str, title: str) -> bool:
+    sample = f"{authors} {title}".strip()
+    return bool(re.search(r"[A-Za-z]", sample)) and not bool(re.search(r"[А-Яа-яЁё]", sample))
+
+
+def _format_author_header_and_resp(authors_list: list[str], is_english: bool) -> tuple[str, str]:
+    if not authors_list:
+        return "", ""
+    if len(authors_list) <= 3:
+        return f"{_to_heading_author(authors_list[0])} ", ", ".join(
+            _to_resp_author(a) for a in authors_list
+        )
+    if len(authors_list) == 4:
+        return "", ", ".join(_to_resp_author(a) for a in authors_list)
+    et_al = "[et al.]" if is_english else "[и др.]"
+    return "", f"{', '.join(_to_resp_author(a) for a in authors_list[:3])} {et_al}"
+
+
 def format_sto_bib_record(entry: BibEntry) -> str:
-    """Format bibliography record strictly per GOST 7.1-2003 / STO SGAU 02068410-004-2018 App. G."""
+    """Format bibliography record strictly per GOST 7.1-2003 / GOST R 7.0.100-2018 & STO SGAU."""
     if entry.formatted_text and entry.formatted_text.strip():
-        return entry.formatted_text.strip()
+        return normalize_dashes(entry.formatted_text.strip())
 
     authors_list = _split_authors(entry.authors)
     title = entry.title.strip()
@@ -189,23 +292,24 @@ def format_sto_bib_record(entry: BibEntry) -> str:
     publisher = entry.publisher.strip()
     pages = entry.pages.strip()
     url = entry.url.strip()
+    doi = re.sub(r"^doi:\s*", "", entry.doi.strip(), flags=re.IGNORECASE)
     access_date = entry.access_date.strip()
     journal = entry.journal.strip()
     volume = entry.volume.strip()
     issue = entry.issue.strip()
     gost_num = entry.gost_number.strip()
 
+    is_eng = _is_english_bib_source(entry.authors, title)
+    head_author, resp_area = _format_author_header_and_resp(authors_list, is_eng)
+
+    result = ""
     if entry.type == "book":
-        parts = []
-        if 1 <= len(authors_list) <= 3:
-            head_author = _to_heading_author(authors_list[0])
-            resp_authors = ", ".join(_to_resp_author(a) for a in authors_list)
-            parts.append(f"{head_author} {title} [Текст] / {resp_authors}.")
-        elif len(authors_list) > 3:
-            first_resp = _to_resp_author(authors_list[0])
-            parts.append(f"{title} [Текст] / {first_resp} [и др.].")
-        else:
-            parts.append(f"{title} [Текст].")
+        marker = "" if is_eng else " [Текст]"
+        base = f"{head_author}{title}{marker}"
+        if resp_area:
+            base += f" / {resp_area}"
+        base += "."
+        parts = [base]
 
         pub_parts = []
         if city and publisher:
@@ -222,42 +326,53 @@ def format_sto_bib_record(entry: BibEntry) -> str:
         if pub_parts:
             parts.append("– " + "".join(pub_parts) + ".")
         if pages:
-            parts.append(f"– {pages} с.")
-        return " ".join(parts)
+            parts.append(f"– {pages} {'p.' if is_eng else 'с.'}")
+        if doi:
+            parts.append(f"– DOI: {doi}.")
+        if url:
+            u = f"– URL: {url}"
+            if access_date:
+                u += f" (дата обращения: {access_date})."
+            parts.append(u)
+        result = " ".join(parts)
 
-    if entry.type == "article":
-        if 1 <= len(authors_list) <= 3:
-            head = _to_heading_author(authors_list[0])
-            resp = ", ".join(_to_resp_author(a) for a in authors_list)
-            base = f"{head} {title} [Текст] / {resp}"
-        elif len(authors_list) > 3:
-            base = f"{title} [Текст] / {_to_resp_author(authors_list[0])} [и др.]"
-        else:
-            base = f"{title} [Текст]"
-
-        res = f"{base} // {journal}." if journal else f"{base}."
+    elif entry.type == "article":
+        marker = "" if is_eng else " [Текст]"
+        base = f"{head_author}{title}{marker}"
+        if resp_area:
+            base += f" / {resp_area}"
+        res = base
+        if doi:
+            res += f". – DOI: {doi}"
+        res += f" // {journal}." if journal else "."
         if year:
             res += f" – {year}."
+        vol_lbl = "Vol." if is_eng else "Т."
+        iss_lbl = "No." if is_eng else "№"
+        page_lbl = "P." if is_eng else "С."
         if volume and issue:
-            res += f" – Т. {volume}, № {issue}."
+            res += f" – {vol_lbl} {volume}, {iss_lbl} {issue}."
         elif volume:
-            res += f" – Т. {volume}."
+            res += f" – {vol_lbl} {volume}."
         elif issue:
-            res += f" – № {issue}."
+            res += f" – {iss_lbl} {issue}."
         if pages:
-            res += f" – С. {pages}."
-        return res
+            res += f" – {page_lbl} {pages}."
+        if url:
+            res += f" – URL: {url}"
+            if access_date:
+                res += f" (дата обращения: {access_date})."
+            elif not res.endswith("."):
+                res += "."
+        result = res
 
-    if entry.type == "web":
-        if 1 <= len(authors_list) <= 3:
-            head = _to_heading_author(authors_list[0])
-            resp = ", ".join(_to_resp_author(a) for a in authors_list)
-            res = f"{head} {title} [Электронный ресурс] / {resp}"
-        elif len(authors_list) > 3:
-            res = f"{title} [Электронный ресурс] / {_to_resp_author(authors_list[0])} [и др.]"
-        else:
-            res = f"{title} [Электронный ресурс]"
-
+    elif entry.type == "web":
+        marker = " [Электронный ресурс]"
+        res = f"{head_author}{title}{marker}"
+        if resp_area:
+            res += f" / {resp_area}"
+        if doi:
+            res += f". – DOI: {doi}"
         if journal:
             res += f" // {journal}."
         if city or year:
@@ -269,9 +384,9 @@ def format_sto_bib_record(entry: BibEntry) -> str:
             res += f" (дата обращения: {access_date})."
         elif not res.endswith("."):
             res += "."
-        return res
+        result = res
 
-    if entry.type == "gost":
+    elif entry.type == "gost":
         head = f"{gost_num}. {title}" if gost_num else title
         res = f"{head} [Текст]"
         if city or publisher or year:
@@ -292,9 +407,9 @@ def format_sto_bib_record(entry: BibEntry) -> str:
             res += "."
         if pages:
             res += f" – {pages} с."
-        return res
+        result = res
 
-    if entry.type == "legislation":
+    elif entry.type == "legislation":
         res = f"Нормативно-правовой акт. {title} [Текст]"
         if year:
             res += f" ({year})"
@@ -304,9 +419,12 @@ def format_sto_bib_record(entry: BibEntry) -> str:
             res += f" // URL: {url}."
         else:
             res += "."
-        return res
+        result = res
 
-    return f"{title} [Текст]."
+    else:
+        result = f"{title} [Текст]."
+
+    return normalize_dashes(result)
 
 
 def _parse_bib_block(content: str) -> list[BibEntry]:
@@ -352,6 +470,7 @@ def _parse_bib_block(content: str) -> list[BibEntry]:
                 "publisher": "publisher",
                 "pages": "pages",
                 "url": "url",
+                "doi": "doi",
                 "accessDate": "access_date",
                 "access_date": "access_date",
                 "journal": "journal",

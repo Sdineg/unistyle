@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect, useMemo } from 'react';
 import {
   Heading1,
   Heading2,
@@ -14,8 +14,15 @@ import {
   Bookmark,
   Undo2,
   Redo2,
+  Minimize2,
+  Maximize2,
 } from 'lucide-react';
 import { ContextHints } from './ContextHints';
+import {
+  countFoldableBase64Images,
+  foldBase64Images,
+  unfoldBase64Images,
+} from '../core/base64Folding';
 
 interface EditorPaneProps {
   value: string;
@@ -56,8 +63,20 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   onChangeRef.current = onChange;
   const [cursorLine, setCursorLine] = useState<number>(1);
   const [currentLineText, setCurrentLineText] = useState<string>('');
+  const [foldBase64, setFoldBase64] = useState<boolean>(true);
 
-  const lines = value.split('\n');
+  const rawBase64Count = useMemo(() => countFoldableBase64Images(value), [value]);
+  const folded = useMemo(
+    () =>
+      foldBase64
+        ? foldBase64Images(value)
+        : { displayText: value, tokenMap: new Map<string, string>(), foldedCount: 0 },
+    [value, foldBase64]
+  );
+  const foldedRef = useRef(folded);
+  foldedRef.current = folded;
+
+  const lines = folded.displayText.split('\n');
   const lineCount = lines.length;
 
   const updateCursorPosition = () => {
@@ -112,7 +131,9 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     const selectedText = currentVal.substring(start, end) || defaultText;
 
     const replacement = prefix + selectedText + suffix;
-    const newValue = currentVal.substring(0, start) + replacement + currentVal.substring(end);
+    const nextDisplay =
+      currentVal.substring(0, start) + replacement + currentVal.substring(end);
+    const newValue = unfoldBase64Images(nextDisplay, foldedRef.current.tokenMap);
     // Toolbar/modal insertion is an atomic action: it must be its own undo step.
     onChangeRef.current(newValue, { coalesce: false });
 
@@ -248,7 +269,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
             type="button"
             title="Динамическое содержание (:::toc)"
             onClick={() => insertTextAtCursor('\n:::toc\n')}
-            className="px-2 py-1 text-[11px] font-semibold text-brand-700 hover:bg-brand-50 rounded-lg transition-colors flex items-center gap-1"
+            className="px-2 py-1 text-[11px] font-semibold text-brand-700 dark:text-brand-300 hover:bg-brand-50 dark:hover:bg-brand-950/60 rounded-lg transition-colors flex items-center gap-1"
           >
             <Bookmark className="w-3 h-3" />
             Содержание
@@ -327,6 +348,29 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
             <BookMarked className="w-3.5 h-3.5 text-brand-600" />
             <span>Источник</span>
           </button>
+          {rawBase64Count > 0 && (
+            <button
+              type="button"
+              onClick={() => setFoldBase64((prev) => !prev)}
+              title={
+                foldBase64
+                  ? 'Показать полные base64-строки изображений в редакторе'
+                  : 'Свернуть длинные base64-строки изображений в компактные метки'
+              }
+              className={`px-2 py-1 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1 border ${
+                foldBase64
+                  ? 'bg-brand-50 dark:bg-brand-950/50 text-brand-700 dark:text-brand-300 border-brand-200 dark:border-brand-800'
+                  : 'bg-surface text-ink hover:bg-subtle border-line'
+              }`}
+            >
+              {foldBase64 ? (
+                <Maximize2 className="w-3 h-3" />
+              ) : (
+                <Minimize2 className="w-3 h-3" />
+              )}
+              <span>Base64 ({rawBase64Count})</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -350,9 +394,10 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
 
         <textarea
           ref={textareaRef}
-          value={value}
+          value={folded.displayText}
           onChange={(e) => {
-            onChange(e.target.value, { coalesce: true });
+            const restored = unfoldBase64Images(e.target.value, foldedRef.current.tokenMap);
+            onChange(restored, { coalesce: true });
             updateCursorPosition();
           }}
           onKeyDown={handleHistoryKeyDown}
@@ -361,7 +406,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           onScroll={handleScroll}
           onDrop={handleDrop}
           placeholder="Начните ввод текста документа в расширенном Markdown или вставьте элементы с панели..."
-          className="flex-1 h-full py-4 px-5 bg-transparent text-ink placeholder-muted/40 resize-none focus:outline-none font-mono leading-6 selection:bg-brand-100 selection:text-brand-900 overflow-y-auto"
+          className="flex-1 h-full py-4 px-5 bg-transparent text-ink placeholder-muted/40 resize-none focus:outline-none font-mono leading-6 selection:bg-brand-100 selection:text-brand-900 dark:selection:bg-brand-900/60 dark:selection:text-brand-100 overflow-y-auto"
           spellCheck={false}
         />
       </div>

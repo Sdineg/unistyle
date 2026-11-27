@@ -29,7 +29,7 @@ export const LinterPanel: React.FC<LinterPanelProps> = ({
     <div className="fixed bottom-0 right-0 z-40 w-full sm:w-[450px] max-h-[82vh] bg-surface border-l border-t border-line shadow-float rounded-tl-2xl flex flex-col animate-slideUp">
       <div className="px-5 py-3.5 border-b border-line flex items-center justify-between bg-canvas/70">
         <div className="flex items-center gap-2.5">
-          <div className="p-1.5 rounded-lg bg-brand-50 text-brand-700 border border-brand-200">
+          <div className="p-1.5 rounded-lg bg-brand-50 dark:bg-brand-950/60 text-brand-700 dark:text-brand-300 border border-brand-200 dark:border-brand-800">
             <AlertCircle className="w-4 h-4" />
           </div>
           <div>
@@ -50,7 +50,7 @@ export const LinterPanel: React.FC<LinterPanelProps> = ({
                   <span
                     className={`px-1.5 py-0.5 rounded font-mono text-[10px] border ${
                       source === 'server'
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                         : 'bg-subtle text-muted border-line'
                     }`}
                     title={
@@ -76,8 +76,8 @@ export const LinterPanel: React.FC<LinterPanelProps> = ({
         </button>
       </div>
 
-      <div className="px-4 py-2.5 bg-brand-50/70 border-b border-brand-100 flex items-center justify-between gap-2">
-        <div className="text-[11.5px] text-brand-900 font-medium">
+      <div className="px-4 py-2.5 bg-brand-50/70 dark:bg-brand-950/40 border-b border-brand-100 dark:border-brand-900 flex items-center justify-between gap-2">
+        <div className="text-[11.5px] text-brand-900 dark:text-brand-200 font-medium">
           Привести перечисления, точки и регистр к СТО:
         </div>
         <button
@@ -92,7 +92,7 @@ export const LinterPanel: React.FC<LinterPanelProps> = ({
       <div className="overflow-y-auto p-4 space-y-2.5 max-h-[58vh]">
         {errors.length === 0 ? (
           <div className="py-10 text-center flex flex-col items-center justify-center space-y-2.5">
-            <div className="w-11 h-11 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center">
+            <div className="w-11 h-11 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center">
               <CheckCircle2 className="w-5 h-5" />
             </div>
             <div>
@@ -113,20 +113,20 @@ export const LinterPanel: React.FC<LinterPanelProps> = ({
                 onClick={() => item.line && onSelectLine?.(item.line)}
                 className={`p-3 rounded-xl border text-xs cursor-pointer transition-all ${
                   isErr
-                    ? 'bg-rose-50/70 border-rose-200 hover:border-rose-300'
+                    ? 'bg-rose-50/70 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 hover:border-rose-300 dark:hover:border-rose-700'
                     : isWarn
-                    ? 'bg-amber-50/70 border-amber-200 hover:border-amber-300'
-                    : 'bg-blue-50/70 border-blue-200 hover:border-blue-300'
+                    ? 'bg-amber-50/70 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 hover:border-amber-300 dark:hover:border-amber-700'
+                    : 'bg-blue-50/70 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800 hover:border-blue-300 dark:hover:border-blue-700'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-1.5 font-bold text-ink">
                     {isErr ? (
-                      <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                      <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
                     ) : isWarn ? (
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                     ) : (
-                      <Info className="w-3.5 h-3.5 text-brand-600 shrink-0" />
+                      <Info className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400 shrink-0" />
                     )}
                     <span>{item.title}</span>
                   </div>

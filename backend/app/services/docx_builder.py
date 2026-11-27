@@ -15,8 +15,9 @@ from typing import Any
 
 from docx import Document
 from docx.enum.section import WD_SECTION
+from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.table import WD_TABLE_ALIGNMENT
-from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT, WD_TAB_LEADER
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Mm, Pt, RGBColor
@@ -32,7 +33,14 @@ from app.services.data_uri import (
     parse_data_uri,
     rasterize_svg_to_png,
 )
-from app.services.sto_parser import format_sto_bib_record, format_table_caption, parse_markdown_to_sto
+from app.services.sto_parser import (
+    format_sto_bib_record,
+    format_table_caption,
+    format_toc_title,
+    is_excluded_from_toc,
+    normalize_dashes,
+    parse_markdown_to_sto,
+)
 from app.services.svg_sanitizer import SvgValidationError, sanitize_svg_bytes
 
 settings = get_settings()
@@ -137,7 +145,7 @@ def _add_formatted_inline(p, text: str, citation_map: dict[str, int], size_pt: f
     for part in parts:
         if part.startswith("$") and part.endswith("$") and len(part) > 2:
             latex_expr = part[1:-1].strip()
-            omml = _latex_to_omml_element(latex_expr)
+            omml = _latex_to_omml_element(latex_expr, display_mode=False)
             if omml is not None:
                 p._p.append(omml)
             else:
@@ -149,23 +157,32 @@ def _add_formatted_inline(p, text: str, citation_map: dict[str, int], size_pt: f
             if not sub:
                 continue
             if sub.startswith("**") and sub.endswith("**") and len(sub) > 4:
-                _add_styled_run(p, sub[2:-2], size_pt=size_pt, bold=True)
+                _add_styled_run(p, normalize_dashes(sub[2:-2]), size_pt=size_pt, bold=True)
             elif sub.startswith("*") and sub.endswith("*") and len(sub) > 2:
-                _add_styled_run(p, sub[1:-1], size_pt=size_pt, italic=True)
+                _add_styled_run(p, normalize_dashes(sub[1:-1]), size_pt=size_pt, italic=True)
             else:
-                _add_styled_run(p, sub, size_pt=size_pt)
+                _add_styled_run(p, normalize_dashes(sub), size_pt=size_pt)
 
 
 # ---------- Compact LaTeX -> MathML -> Word OMML converter ----------
+
+_NARY_OPS = frozenset({"∑", "∏", "∫", "∬", "∭", "∮", "⋃", "⋂"})
+_BINARY_BREAK_OPS = frozenset({"=", "+", "−", "-", "<", ">", "≤", "≥", "≠", "≈", ",", ";"})
+_OPEN_CLOSE_DELIMS = {"(": ")", "[": "]", "{": "}", "⟨": "⟩"}
+_ACCENT_CHARS = frozenset({"¯", "‾", "ˆ", "^", "˜", "~", "→", "˙", "¨"})
+
 
 def _omml_el(tag: str) -> etree._Element:
     return etree.Element(f"{{{OMML_NS}}}{tag}", nsmap={"m": OMML_NS, "w": W_NS})
 
 
-def _omml_r(text: str, italic: bool = False) -> etree._Element:
+def _omml_r(text: str, italic: bool = False, normal_text: bool = False) -> etree._Element:
     r = _omml_el("r")
-    r_pr = etree.SubElement(r, f"{{{OMML_NS}}}rPr")
-    if not italic:
+    if normal_text:
+        r_pr = etree.SubElement(r, f"{{{OMML_NS}}}rPr")
+        etree.SubElement(r_pr, f"{{{OMML_NS}}}nor")
+    elif not italic:
+        r_pr = etree.SubElement(r, f"{{{OMML_NS}}}rPr")
         sty = etree.SubElement(r_pr, f"{{{OMML_NS}}}sty")
         sty.set(f"{{{OMML_NS}}}val", "p")
     w_rpr = etree.SubElement(r, f"{{{W_NS}}}rPr")
@@ -175,100 +192,268 @@ def _omml_r(text: str, italic: bool = False) -> etree._Element:
     sz = etree.SubElement(w_rpr, f"{{{W_NS}}}sz")
     sz.set(f"{{{W_NS}}}val", "28")
     t = etree.SubElement(r, f"{{{OMML_NS}}}t")
+    if text.startswith(" ") or text.endswith(" "):
+        t.set(f"{{{OMML_NS}}}space" if False else qn("xml:space"), "preserve")
     t.text = text
     return r
 
 
-def _convert_mathml_node(node: etree._Element) -> list[etree._Element]:
+def _build_nary_omml(
+    op_char: str,
+    sub_node: etree._Element | None,
+    sup_node: etree._Element | None,
+    body_nodes: list[etree._Element],
+    display_mode: bool,
+) -> etree._Element:
+    nary = _omml_el("nary")
+    pr = etree.SubElement(nary, f"{{{OMML_NS}}}naryPr")
+    chr_el = etree.SubElement(pr, f"{{{OMML_NS}}}chr")
+    chr_el.set(f"{{{OMML_NS}}}val", op_char)
+    lim_loc = etree.SubElement(pr, f"{{{OMML_NS}}}limLoc")
+    lim_loc.set(f"{{{OMML_NS}}}val", "undOvr" if display_mode else "subSup")
+
+    sub_els = _convert_mathml_node(sub_node, display_mode) if sub_node is not None else []
+    sup_els = _convert_mathml_node(sup_node, display_mode) if sup_node is not None else []
+    if not sub_els:
+        hide_sub = etree.SubElement(pr, f"{{{OMML_NS}}}subHide")
+        hide_sub.set(f"{{{OMML_NS}}}val", "1")
+    if not sup_els:
+        hide_sup = etree.SubElement(pr, f"{{{OMML_NS}}}supHide")
+        hide_sup.set(f"{{{OMML_NS}}}val", "1")
+
+    sub_el = etree.SubElement(nary, f"{{{OMML_NS}}}sub")
+    for el in sub_els:
+        sub_el.append(el)
+    sup_el = etree.SubElement(nary, f"{{{OMML_NS}}}sup")
+    for el in sup_els:
+        sup_el.append(el)
+
+    e_el = etree.SubElement(nary, f"{{{OMML_NS}}}e")
+    converted_body = _convert_mathml_children(body_nodes, display_mode) if body_nodes else []
+    if converted_body:
+        for el in converted_body:
+            e_el.append(el)
+    else:
+        e_el.append(_omml_r("\u200b"))
+    return nary
+
+
+def _extract_nary_spec(
+    node: etree._Element,
+) -> tuple[str, etree._Element | None, etree._Element | None] | None:
+    local = etree.QName(node).localname
+    children = list(node)
+    if not children:
+        return None
+    base_txt = "".join(children[0].itertext()).strip()
+    if base_txt not in _NARY_OPS:
+        return None
+    if local in ("munder", "msub"):
+        return (base_txt, children[1] if len(children) >= 2 else None, None)
+    if local in ("mover", "msup"):
+        return (base_txt, None, children[1] if len(children) >= 2 else None)
+    if local in ("munderover", "msubsup"):
+        return (
+            base_txt,
+            children[1] if len(children) >= 2 else None,
+            children[2] if len(children) >= 3 else None,
+        )
+    return None
+
+
+def _convert_mathml_children(
+    children: list[etree._Element],
+    display_mode: bool = False,
+) -> list[etree._Element]:
+    out: list[etree._Element] = []
+    idx = 0
+    n = len(children)
+
+    while idx < n:
+        child = children[idx]
+        local = etree.QName(child).localname
+
+        # Pair matching stretchy delimiter <mo>(</mo> ... <mo>)</mo> inside flat <mrow>
+        if local == "mo":
+            mo_txt = "".join(child.itertext()).strip()
+            expected_close = _OPEN_CLOSE_DELIMS.get(mo_txt)
+            if expected_close:
+                depth = 1
+                j = idx + 1
+                match_idx = -1
+                while j < n:
+                    j_local = etree.QName(children[j]).localname
+                    if j_local == "mo":
+                        j_txt = "".join(children[j].itertext()).strip()
+                        if j_txt == mo_txt:
+                            depth += 1
+                        elif j_txt == expected_close:
+                            depth -= 1
+                            if depth == 0:
+                                match_idx = j
+                                break
+                    j += 1
+                if match_idx != -1:
+                    d = _omml_el("d")
+                    pr = etree.SubElement(d, f"{{{OMML_NS}}}dPr")
+                    beg = etree.SubElement(pr, f"{{{OMML_NS}}}begChr")
+                    beg.set(f"{{{OMML_NS}}}val", mo_txt)
+                    end = etree.SubElement(pr, f"{{{OMML_NS}}}endChr")
+                    end.set(f"{{{OMML_NS}}}val", expected_close)
+                    e = etree.SubElement(d, f"{{{OMML_NS}}}e")
+                    inner_els = _convert_mathml_children(children[idx + 1 : match_idx], display_mode)
+                    for el in (inner_els or [_omml_r("\u200b")]):
+                        e.append(el)
+                    out.append(d)
+                    idx = match_idx + 1
+                    continue
+
+        # Capture the operand expression for n-ary operators (\sum, \int, \prod)
+        nary_spec = _extract_nary_spec(child)
+        if nary_spec is not None:
+            op_char, sub_node, sup_node = nary_spec
+            j = idx + 1
+            paren_depth = 0
+            while j < n:
+                j_local = etree.QName(children[j]).localname
+                if j_local == "mo":
+                    j_txt = "".join(children[j].itertext()).strip()
+                    if j_txt in _OPEN_CLOSE_DELIMS:
+                        paren_depth += 1
+                    elif j_txt in _OPEN_CLOSE_DELIMS.values():
+                        if paren_depth == 0:
+                            break
+                        paren_depth -= 1
+                    elif paren_depth == 0 and j_txt in _BINARY_BREAK_OPS:
+                        break
+                j += 1
+            out.append(_build_nary_omml(op_char, sub_node, sup_node, children[idx + 1 : j], display_mode))
+            idx = j
+            continue
+
+        out.extend(_convert_mathml_node(child, display_mode))
+        idx += 1
+
+    return out
+
+
+def _convert_mathml_node(node: etree._Element, display_mode: bool = False) -> list[etree._Element]:
     local = etree.QName(node).localname
     if local in ("math", "mrow", "mstyle", "mpadded"):
-        out: list[etree._Element] = []
-        for child in node:
-            out.extend(_convert_mathml_node(child))
-        return out
+        return _convert_mathml_children(list(node), display_mode)
+
+    if local == "mspace":
+        return [_omml_r(" ")]
 
     if local in ("mi", "mn", "mo", "mtext", "ms"):
         txt = "".join(node.itertext())
-        return [_omml_r(txt, italic=(local == "mi" and len(txt) == 1))]
+        if local == "mtext":
+            return [_omml_r(txt or "\u200b", italic=False, normal_text=True)]
+        is_single_var = local == "mi" and len(txt.strip()) == 1 and txt.strip().isalpha()
+        return [_omml_r(txt, italic=is_single_var)]
 
     if local == "mfrac":
         children = list(node)
         if len(children) >= 2:
             f = _omml_el("f")
+            f_pr = etree.SubElement(f, f"{{{OMML_NS}}}fPr")
+            ftype = etree.SubElement(f_pr, f"{{{OMML_NS}}}type")
+            ftype.set(f"{{{OMML_NS}}}val", "bar")
             num = etree.SubElement(f, f"{{{OMML_NS}}}num")
             den = etree.SubElement(f, f"{{{OMML_NS}}}den")
-            for el in _convert_mathml_node(children[0]):
+            num_els = _convert_mathml_node(children[0], display_mode) or [_omml_r("\u200b")]
+            den_els = _convert_mathml_node(children[1], display_mode) or [_omml_r("\u200b")]
+            for el in num_els:
                 num.append(el)
-            for el in _convert_mathml_node(children[1]):
+            for el in den_els:
                 den.append(el)
             return [f]
 
     if local == "msup":
+        nary_spec = _extract_nary_spec(node)
+        if nary_spec is not None:
+            return [_build_nary_omml(nary_spec[0], nary_spec[1], nary_spec[2], [], display_mode)]
         children = list(node)
         if len(children) >= 2:
             s_sup = _omml_el("sSup")
+            etree.SubElement(s_sup, f"{{{OMML_NS}}}sSupPr")
             e = etree.SubElement(s_sup, f"{{{OMML_NS}}}e")
             sup = etree.SubElement(s_sup, f"{{{OMML_NS}}}sup")
-            for el in _convert_mathml_node(children[0]):
+            for el in (_convert_mathml_node(children[0], display_mode) or [_omml_r("\u200b")]):
                 e.append(el)
-            for el in _convert_mathml_node(children[1]):
+            for el in (_convert_mathml_node(children[1], display_mode) or [_omml_r("\u200b")]):
                 sup.append(el)
             return [s_sup]
 
     if local == "msub":
+        nary_spec = _extract_nary_spec(node)
+        if nary_spec is not None:
+            return [_build_nary_omml(nary_spec[0], nary_spec[1], nary_spec[2], [], display_mode)]
         children = list(node)
         if len(children) >= 2:
             s_sub = _omml_el("sSub")
+            etree.SubElement(s_sub, f"{{{OMML_NS}}}sSubPr")
             e = etree.SubElement(s_sub, f"{{{OMML_NS}}}e")
             sub = etree.SubElement(s_sub, f"{{{OMML_NS}}}sub")
-            for el in _convert_mathml_node(children[0]):
+            for el in (_convert_mathml_node(children[0], display_mode) or [_omml_r("\u200b")]):
                 e.append(el)
-            for el in _convert_mathml_node(children[1]):
+            for el in (_convert_mathml_node(children[1], display_mode) or [_omml_r("\u200b")]):
                 sub.append(el)
             return [s_sub]
 
     if local == "msubsup":
+        nary_spec = _extract_nary_spec(node)
+        if nary_spec is not None:
+            return [_build_nary_omml(nary_spec[0], nary_spec[1], nary_spec[2], [], display_mode)]
         children = list(node)
         if len(children) >= 3:
             s = _omml_el("sSubSup")
+            etree.SubElement(s, f"{{{OMML_NS}}}sSubSupPr")
             e = etree.SubElement(s, f"{{{OMML_NS}}}e")
             sub = etree.SubElement(s, f"{{{OMML_NS}}}sub")
             sup = etree.SubElement(s, f"{{{OMML_NS}}}sup")
-            for el in _convert_mathml_node(children[0]):
+            for el in (_convert_mathml_node(children[0], display_mode) or [_omml_r("\u200b")]):
                 e.append(el)
-            for el in _convert_mathml_node(children[1]):
+            for el in (_convert_mathml_node(children[1], display_mode) or [_omml_r("\u200b")]):
                 sub.append(el)
-            for el in _convert_mathml_node(children[2]):
+            for el in (_convert_mathml_node(children[2], display_mode) or [_omml_r("\u200b")]):
                 sup.append(el)
             return [s]
 
     if local in ("munder", "mover", "munderover"):
+        nary_spec = _extract_nary_spec(node)
+        if nary_spec is not None:
+            return [_build_nary_omml(nary_spec[0], nary_spec[1], nary_spec[2], [], display_mode)]
         children = list(node)
-        base = children[0] if children else None
-        if base is not None and "".join(base.itertext()).strip() in ("∑", "∏", "∫", "∬"):
-            nary = _omml_el("nary")
-            pr = etree.SubElement(nary, f"{{{OMML_NS}}}naryPr")
-            chr_el = etree.SubElement(pr, f"{{{OMML_NS}}}chr")
-            chr_el.set(f"{{{OMML_NS}}}val", "".join(base.itertext()).strip())
-            sub = etree.SubElement(nary, f"{{{OMML_NS}}}sub")
-            sup = etree.SubElement(nary, f"{{{OMML_NS}}}sup")
-            e = etree.SubElement(nary, f"{{{OMML_NS}}}e")
-            if local == "munder" and len(children) >= 2:
-                for el in _convert_mathml_node(children[1]):
-                    sub.append(el)
-            elif local == "mover" and len(children) >= 2:
-                for el in _convert_mathml_node(children[1]):
-                    sup.append(el)
-            elif local == "munderover" and len(children) >= 3:
-                for el in _convert_mathml_node(children[1]):
-                    sub.append(el)
-                for el in _convert_mathml_node(children[2]):
-                    sup.append(el)
-            return [nary]
-        out = []
-        for c in children:
-            out.extend(_convert_mathml_node(c))
-        return out
+        if local == "mover" and len(children) >= 2:
+            accent_txt = "".join(children[1].itertext()).strip()
+            if accent_txt in _ACCENT_CHARS:
+                acc = _omml_el("acc")
+                pr = etree.SubElement(acc, f"{{{OMML_NS}}}accPr")
+                chr_el = etree.SubElement(pr, f"{{{OMML_NS}}}chr")
+                chr_el.set(f"{{{OMML_NS}}}val", accent_txt)
+                e = etree.SubElement(acc, f"{{{OMML_NS}}}e")
+                for el in (_convert_mathml_node(children[0], display_mode) or [_omml_r("\u200b")]):
+                    e.append(el)
+                return [acc]
+            lim_upp = _omml_el("limUpp")
+            e = etree.SubElement(lim_upp, f"{{{OMML_NS}}}e")
+            lim = etree.SubElement(lim_upp, f"{{{OMML_NS}}}lim")
+            for el in (_convert_mathml_node(children[0], display_mode) or [_omml_r("\u200b")]):
+                e.append(el)
+            for el in (_convert_mathml_node(children[1], display_mode) or [_omml_r("\u200b")]):
+                lim.append(el)
+            return [lim_upp]
+        if local == "munder" and len(children) >= 2:
+            lim_low = _omml_el("limLow")
+            e = etree.SubElement(lim_low, f"{{{OMML_NS}}}e")
+            lim = etree.SubElement(lim_low, f"{{{OMML_NS}}}lim")
+            for el in (_convert_mathml_node(children[0], display_mode) or [_omml_r("\u200b")]):
+                e.append(el)
+            for el in (_convert_mathml_node(children[1], display_mode) or [_omml_r("\u200b")]):
+                lim.append(el)
+            return [lim_low]
+        return _convert_mathml_children(children, display_mode)
 
     if local == "msqrt":
         rad = _omml_el("rad")
@@ -277,21 +462,21 @@ def _convert_mathml_node(node: etree._Element) -> list[etree._Element]:
         deg_hide.set(f"{{{OMML_NS}}}val", "1")
         etree.SubElement(rad, f"{{{OMML_NS}}}deg")
         e = etree.SubElement(rad, f"{{{OMML_NS}}}e")
-        for c in node:
-            for el in _convert_mathml_node(c):
-                e.append(el)
+        for el in (_convert_mathml_children(list(node), display_mode) or [_omml_r("\u200b")]):
+            e.append(el)
         return [rad]
 
     if local == "mroot":
         children = list(node)
         if len(children) >= 2:
             rad = _omml_el("rad")
-            e = etree.SubElement(rad, f"{{{OMML_NS}}}e")
+            etree.SubElement(rad, f"{{{OMML_NS}}}radPr")
             deg = etree.SubElement(rad, f"{{{OMML_NS}}}deg")
-            for el in _convert_mathml_node(children[0]):
-                e.append(el)
-            for el in _convert_mathml_node(children[1]):
+            e = etree.SubElement(rad, f"{{{OMML_NS}}}e")
+            for el in (_convert_mathml_node(children[1], display_mode) or [_omml_r("\u200b")]):
                 deg.append(el)
+            for el in (_convert_mathml_node(children[0], display_mode) or [_omml_r("\u200b")]):
+                e.append(el)
             return [rad]
 
     if local == "mfenced":
@@ -302,25 +487,45 @@ def _convert_mathml_node(node: etree._Element) -> list[etree._Element]:
         end = etree.SubElement(pr, f"{{{OMML_NS}}}endChr")
         end.set(f"{{{OMML_NS}}}val", node.get("close", ")"))
         e = etree.SubElement(d, f"{{{OMML_NS}}}e")
-        for c in node:
-            for el in _convert_mathml_node(c):
-                e.append(el)
+        for el in (_convert_mathml_children(list(node), display_mode) or [_omml_r("\u200b")]):
+            e.append(el)
         return [d]
 
-    out = []
-    for c in node:
-        out.extend(_convert_mathml_node(c))
-    return out
+    if local == "mtable":
+        m_el = _omml_el("m")
+        etree.SubElement(m_el, f"{{{OMML_NS}}}mPr")
+        for row_node in node:
+            if etree.QName(row_node).localname != "mtr":
+                continue
+            mr = etree.SubElement(m_el, f"{{{OMML_NS}}}mr")
+            for cell_node in row_node:
+                e = etree.SubElement(mr, f"{{{OMML_NS}}}e")
+                for el in (_convert_mathml_children(list(cell_node), display_mode) or [_omml_r("\u200b")]):
+                    e.append(el)
+        return [m_el]
+
+    return _convert_mathml_children(list(node), display_mode)
 
 
-def _latex_to_omml_element(latex: str) -> etree._Element | None:
+def _mathml_to_omml_element(mathml_str: str, display_mode: bool = False) -> etree._Element | None:
     try:
-        mathml_str = latex_to_mathml(latex)
         root = etree.fromstring(mathml_str.encode("utf-8"))
         omath = _omml_el("oMath")
-        for el in _convert_mathml_node(root):
+        for el in _convert_mathml_node(root, display_mode=display_mode):
             omath.append(el)
+        if display_mode:
+            omath_para = _omml_el("oMathPara")
+            omath_para.append(omath)
+            return omath_para
         return omath
+    except Exception:
+        return None
+
+
+def _latex_to_omml_element(latex: str, display_mode: bool = False) -> etree._Element | None:
+    try:
+        mathml_str = latex_to_mathml(latex)
+        return _mathml_to_omml_element(mathml_str, display_mode=display_mode)
     except Exception:
         return None
 
@@ -582,6 +787,345 @@ def _compute_heading_pages(blocks: list[dict[str, Any]], title_enabled: bool) ->
     return heading_pages
 
 
+def _enable_update_fields(doc: Document) -> None:
+    """Ask Word and LibreOffice to update fields (such as TOC page numbers) on open."""
+    settings_el = doc.settings.element
+    existing = settings_el.find(qn("w:updateFields"))
+    if existing is None:
+        uf = OxmlElement("w:updateFields")
+        uf.set(qn("w:val"), "true")
+        settings_el.append(uf)
+    else:
+        existing.set(qn("w:val"), "true")
+
+
+def _set_style_fonts(
+    style,
+    font_name: str = "Times New Roman",
+    size_pt: float = 14,
+    bold: bool = False,
+    italic: bool = False,
+    all_caps: bool = False,
+) -> None:
+    style.font.name = font_name
+    style.font.size = Pt(size_pt)
+    style.font.color.rgb = RGBColor(0, 0, 0)
+    style.font.bold = bold
+    style.font.italic = italic
+    r_pr = style.element.get_or_add_rPr()
+    r_fonts = r_pr.find(qn("w:rFonts"))
+    if r_fonts is None:
+        r_fonts = OxmlElement("w:rFonts")
+        r_pr.insert(0, r_fonts)
+    for attr in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
+        r_fonts.set(qn(attr), font_name)
+    caps = r_pr.find(qn("w:caps"))
+    if all_caps:
+        if caps is None:
+            caps = OxmlElement("w:caps")
+            r_pr.append(caps)
+        caps.set(qn("w:val"), "true")
+    elif caps is not None:
+        r_pr.remove(caps)
+
+
+def _set_style_outline_lvl(style, level: int | None) -> None:
+    p_pr = style.element.get_or_add_pPr()
+    existing = p_pr.find(qn("w:outlineLvl"))
+    if level is None:
+        if existing is not None:
+            p_pr.remove(existing)
+        return
+    if existing is None:
+        existing = OxmlElement("w:outlineLvl")
+        p_pr.append(existing)
+    existing.set(qn("w:val"), str(level))
+
+
+def _get_or_create_paragraph_style(doc: Document, name: str, base_style_name: str = "Normal"):
+    try:
+        style = doc.styles[name]
+    except KeyError:
+        style = doc.styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
+    if name != base_style_name:
+        try:
+            style.base_style = doc.styles[base_style_name]
+        except KeyError:
+            pass
+    return style
+
+
+def _register_sto_styles(doc: Document) -> None:
+    """Register and configure explicit STO SGAU paragraph and TOC styles."""
+    normal = _get_or_create_paragraph_style(doc, "Normal", "Normal")
+    _set_style_fonts(normal, size_pt=14, bold=False, italic=False, all_caps=False)
+    normal.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    normal.paragraph_format.first_line_indent = Cm(1.25)
+    normal.paragraph_format.line_spacing = 1.5
+    normal.paragraph_format.space_before = Pt(0)
+    normal.paragraph_format.space_after = Pt(0)
+
+    heading_specs = [
+        ("Heading 1", 0, Pt(0), Pt(9)),
+        ("Heading 2", 1, Pt(12), Pt(9)),
+        ("Heading 3", 2, Pt(10), Pt(7)),
+    ]
+    for h_name, out_lvl, sp_before, sp_after in heading_specs:
+        h_style = _get_or_create_paragraph_style(doc, h_name, "Normal")
+        _set_style_fonts(h_style, size_pt=14, bold=True)
+        _set_style_outline_lvl(h_style, out_lvl)
+        h_style.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        h_style.paragraph_format.first_line_indent = Cm(1.25)
+        h_style.paragraph_format.line_spacing = 1.5
+        h_style.paragraph_format.space_before = sp_before
+        h_style.paragraph_format.space_after = sp_after
+        h_style.paragraph_format.keep_with_next = True
+
+    s_hdr = _get_or_create_paragraph_style(doc, "STO Structural Heading", "Normal")
+    _set_style_fonts(s_hdr, size_pt=14, bold=True, all_caps=True)
+    _set_style_outline_lvl(s_hdr, 0)
+    s_hdr.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    s_hdr.paragraph_format.first_line_indent = Cm(0)
+    s_hdr.paragraph_format.line_spacing = 1.5
+    s_hdr.paragraph_format.space_before = Pt(0)
+    s_hdr.paragraph_format.space_after = Pt(12)
+    s_hdr.paragraph_format.keep_with_next = True
+
+    s_notoc = _get_or_create_paragraph_style(doc, "STO Structural NoTOC", "Normal")
+    _set_style_fonts(s_notoc, size_pt=14, bold=True, all_caps=True)
+    _set_style_outline_lvl(s_notoc, None)
+    s_notoc.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    s_notoc.paragraph_format.first_line_indent = Cm(0)
+    s_notoc.paragraph_format.line_spacing = 1.5
+    s_notoc.paragraph_format.space_before = Pt(0)
+    s_notoc.paragraph_format.space_after = Pt(12)
+    s_notoc.paragraph_format.keep_with_next = True
+
+    s_list = _get_or_create_paragraph_style(doc, "STO List Item", "Normal")
+    _set_style_fonts(s_list, size_pt=14)
+    s_list.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    s_list.paragraph_format.first_line_indent = Cm(1.25)
+    s_list.paragraph_format.line_spacing = 1.5
+    s_list.paragraph_format.space_after = Pt(0)
+
+    s_tcap = _get_or_create_paragraph_style(doc, "STO Table Caption", "Normal")
+    _set_style_fonts(s_tcap, size_pt=14)
+    s_tcap.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    s_tcap.paragraph_format.first_line_indent = Cm(0)
+    s_tcap.paragraph_format.line_spacing = 1.5
+    s_tcap.paragraph_format.space_before = Pt(8)
+    s_tcap.paragraph_format.space_after = Pt(4)
+    s_tcap.paragraph_format.keep_with_next = True
+
+    s_fcap = _get_or_create_paragraph_style(doc, "STO Figure Caption", "Normal")
+    _set_style_fonts(s_fcap, size_pt=14)
+    s_fcap.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    s_fcap.paragraph_format.first_line_indent = Cm(0)
+    s_fcap.paragraph_format.line_spacing = 1.5
+    s_fcap.paragraph_format.space_before = Pt(4)
+    s_fcap.paragraph_format.space_after = Pt(12)
+
+    s_tbl = _get_or_create_paragraph_style(doc, "STO Table Text", "Normal")
+    _set_style_fonts(s_tbl, size_pt=12)
+    s_tbl.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    s_tbl.paragraph_format.first_line_indent = Cm(0)
+    s_tbl.paragraph_format.line_spacing = 1.15
+    s_tbl.paragraph_format.space_before = Pt(2)
+    s_tbl.paragraph_format.space_after = Pt(2)
+
+    s_frm = _get_or_create_paragraph_style(doc, "STO Formula", "Normal")
+    _set_style_fonts(s_frm, size_pt=14)
+    s_frm.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    s_frm.paragraph_format.first_line_indent = Cm(0)
+    s_frm.paragraph_format.line_spacing = 1.5
+    s_frm.paragraph_format.space_before = Pt(6)
+    s_frm.paragraph_format.space_after = Pt(6)
+
+    s_bib = _get_or_create_paragraph_style(doc, "STO Bibliography Item", "Normal")
+    _set_style_fonts(s_bib, size_pt=14)
+    s_bib.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    s_bib.paragraph_format.first_line_indent = Cm(1.25)
+    s_bib.paragraph_format.line_spacing = 1.5
+    s_bib.paragraph_format.space_after = Pt(0)
+
+    for lvl in (1, 2, 3):
+        toc_style = _get_or_create_paragraph_style(doc, f"TOC {lvl}", "Normal")
+        toc_style.style_id = f"TOC{lvl}"
+        _set_style_fonts(toc_style, size_pt=14)
+        toc_style.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        toc_style.paragraph_format.first_line_indent = Cm(0)
+        toc_style.paragraph_format.left_indent = Cm(0 if lvl == 1 else (0.5 if lvl == 2 else 1.0))
+        toc_style.paragraph_format.line_spacing = 1.15
+        toc_style.paragraph_format.space_after = Pt(3)
+        toc_style.paragraph_format.tab_stops.clear_all()
+        toc_style.paragraph_format.tab_stops.add_tab_stop(Mm(165), WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS)
+
+
+def _collect_toc_entries(blocks: list[dict[str, Any]], title_enabled: bool) -> list[dict[str, Any]]:
+    """Collect TOC entries in document order (post-TOC headings, implicit bibliography, appendices)."""
+    page_num = 2 if title_enabled else 1
+    used_lines = 0.0
+    first_content = True
+    heading_count = sum(1 for blk in blocks if blk["type"] == "heading")
+    toc_indices = [i for i, blk in enumerate(blocks) if blk["type"] == "toc"]
+    toc_idx = toc_indices[0] if toc_indices else -1
+    entries: list[dict[str, Any]] = []
+
+    for idx, blk in enumerate(blocks):
+        btype = blk["type"]
+        starts_new_page = (
+            btype in ("toc", "appendix")
+            or (btype == "bibliography" and not blk.get("heading_already_rendered"))
+            or (btype == "heading" and (blk["level"] == 1 or blk["is_structural"]))
+        )
+        if starts_new_page:
+            if first_content:
+                first_content = False
+                used_lines = 0.0
+            else:
+                page_num += 1
+                used_lines = 0.0
+        else:
+            first_content = False
+
+        if toc_idx < 0 or idx > toc_idx:
+            if btype == "heading":
+                if not is_excluded_from_toc(blk["text"]):
+                    title = (
+                        format_toc_title(blk["text"], True)
+                        if blk["is_structural"]
+                        else (
+                            f"{blk['number']} {normalize_dashes(format_toc_title(blk['text'], False))}"
+                            if blk.get("number")
+                            else normalize_dashes(format_toc_title(blk["text"], False))
+                        )
+                    )
+                    entries.append(
+                        {
+                            "title": title,
+                            "level": min(max(int(blk["level"]), 1), 3),
+                            "page": page_num,
+                        }
+                    )
+            elif btype == "bibliography" and not blk.get("heading_already_rendered"):
+                entries.append(
+                    {
+                        "title": "Список использованных источников",
+                        "level": 1,
+                        "page": page_num,
+                    }
+                )
+            elif btype == "appendix":
+                ttl = blk.get("title", "").strip()
+                label = normalize_dashes(
+                    f"Приложение {blk['letter']}. {ttl}" if ttl else f"Приложение {blk['letter']}"
+                )
+                entries.append(
+                    {
+                        "title": label,
+                        "level": 1,
+                        "page": page_num,
+                    }
+                )
+
+        used_lines += _estimate_block_lines(blk, heading_count)
+        if used_lines > PAGE_CAPACITY_LINES:
+            overflow_pages = max(0, math.ceil(used_lines / PAGE_CAPACITY_LINES) - 1)
+            page_num += overflow_pages
+            used_lines -= overflow_pages * PAGE_CAPACITY_LINES
+
+    return entries
+
+
+def _append_toc_sdt_field(doc: Document, entries: list[dict[str, Any]]) -> None:
+    """Append an OOXML Table of Contents SDT containing a real TOC field and cached rows."""
+    sdt = OxmlElement("w:sdt")
+    sdt_pr = OxmlElement("w:sdtPr")
+    doc_part = OxmlElement("w:docPartObj")
+    gallery = OxmlElement("w:docPartGallery")
+    gallery.set(qn("w:val"), "Table of Contents")
+    doc_part.append(gallery)
+    doc_part.append(OxmlElement("w:docPartUnique"))
+    sdt_pr.append(doc_part)
+    sdt.append(sdt_pr)
+
+    sdt_content = OxmlElement("w:sdtContent")
+    sdt.append(sdt_content)
+
+    body_el = doc._body._body
+    sect_pr = body_el.find(qn("w:sectPr"))
+    if sect_pr is not None:
+        sect_pr.addprevious(sdt)
+    else:
+        body_el.append(sdt)
+
+    def make_toc_paragraph(level: int):
+        lvl = min(max(level, 1), 3)
+        p = doc.add_paragraph(style=f"TOC {lvl}")
+        p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        p.paragraph_format.first_line_indent = Cm(0)
+        p.paragraph_format.left_indent = Cm(0 if lvl == 1 else (0.5 if lvl == 2 else 1.0))
+        p.paragraph_format.line_spacing = 1.15
+        p.paragraph_format.space_after = Pt(3)
+        p.paragraph_format.tab_stops.clear_all()
+        p.paragraph_format.tab_stops.add_tab_stop(Mm(165), WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS)
+        p._p.getparent().remove(p._p)
+        sdt_content.append(p._p)
+        return p
+
+    def append_field_begin_runs(p) -> None:
+        r_begin = p.add_run()
+        r_begin.font.name = "Times New Roman"
+        r_begin.font.size = Pt(14)
+        fld_begin = OxmlElement("w:fldChar")
+        fld_begin.set(qn("w:fldCharType"), "begin")
+        fld_begin.set(qn("w:dirty"), "true")
+        r_begin._r.append(fld_begin)
+
+        r_instr = p.add_run()
+        r_instr.font.name = "Times New Roman"
+        r_instr.font.size = Pt(14)
+        instr = OxmlElement("w:instrText")
+        instr.set(qn("xml:space"), "preserve")
+        instr.text = ' TOC \\o "1-3" \\h \\z \\u '
+        r_instr._r.append(instr)
+
+        r_sep = p.add_run()
+        r_sep.font.name = "Times New Roman"
+        r_sep.font.size = Pt(14)
+        fld_sep = OxmlElement("w:fldChar")
+        fld_sep.set(qn("w:fldCharType"), "separate")
+        r_sep._r.append(fld_sep)
+
+    def append_field_end_run(p) -> None:
+        r_end = p.add_run()
+        r_end.font.name = "Times New Roman"
+        r_end.font.size = Pt(14)
+        fld_end = OxmlElement("w:fldChar")
+        fld_end.set(qn("w:fldCharType"), "end")
+        r_end._r.append(fld_end)
+
+    if not entries:
+        p_empty = make_toc_paragraph(1)
+        append_field_begin_runs(p_empty)
+        _add_styled_run(p_empty, "Обновите поле оглавления (F9)", size_pt=14)
+        append_field_end_run(p_empty)
+        return
+
+    for idx, entry in enumerate(entries):
+        p_row = make_toc_paragraph(int(entry.get("level", 1)))
+        if idx == 0:
+            append_field_begin_runs(p_row)
+        _add_styled_run(p_row, entry["title"], size_pt=14)
+        r_tab = p_row.add_run()
+        r_tab.font.name = "Times New Roman"
+        r_tab.font.size = Pt(14)
+        r_tab.add_tab()
+        _add_styled_run(p_row, str(entry["page"]), size_pt=14)
+        if idx == len(entries) - 1:
+            append_field_end_run(p_row)
+
+
 def _append_body_blocks(
     doc: Document,
     parsed,
@@ -590,7 +1134,8 @@ def _append_body_blocks(
 ) -> None:
     """Append STO SGAU formatted body blocks into doc."""
     first_content_block = True
-    heading_pages = _compute_heading_pages(parsed.blocks, title_enabled)
+    toc_indices = [i for i, b in enumerate(parsed.blocks) if b["type"] == "toc"]
+    toc_idx = toc_indices[0] if toc_indices else -1
 
     def ensure_page_break() -> None:
         nonlocal first_content_block
@@ -601,31 +1146,19 @@ def _append_body_blocks(
         else:
             doc.add_page_break()
 
-    for block in parsed.blocks:
+    for block_idx, block in enumerate(parsed.blocks):
         btype = block["type"]
 
         if btype == "toc":
             ensure_page_break()
-            p_t = doc.add_paragraph()
+            p_t = doc.add_paragraph(style="STO Structural NoTOC")
             p_t.alignment = WD_ALIGN_PARAGRAPH.CENTER
             p_t.paragraph_format.first_line_indent = Cm(0)
             p_t.paragraph_format.space_after = Pt(12)
-            _add_styled_run(p_t, "СОДЕРЖАНИЕ", size_pt=14, bold=True)
+            _add_styled_run(p_t, "Содержание", size_pt=14, bold=True)
 
-            for idx, h in enumerate(parsed.headings):
-                label = (
-                    h["text"].upper()
-                    if h["is_structural"]
-                    else (f"{h['number']} {h['text']}" if h["number"] else h["text"])
-                )
-                indent_cm = 0 if h["level"] == 1 else (0.75 if h["level"] == 2 else 1.25)
-                p_row = doc.add_paragraph()
-                p_row.paragraph_format.first_line_indent = Cm(0)
-                p_row.paragraph_format.left_indent = Cm(indent_cm)
-                p_row.paragraph_format.line_spacing = 1.5
-                p_row.paragraph_format.space_after = Pt(2)
-                page_no = heading_pages[idx] if idx < len(heading_pages) else (idx + (2 if title_enabled else 1))
-                _add_styled_run(p_row, f"{label}  ..........  {page_no}", size_pt=14)
+            toc_entries = _collect_toc_entries(parsed.blocks, title_enabled)
+            _append_toc_sdt_field(doc, toc_entries)
             continue
 
         if btype == "heading":
@@ -634,28 +1167,36 @@ def _append_body_blocks(
             else:
                 first_content_block = False
 
-            p = doc.add_paragraph()
-            p.paragraph_format.line_spacing = 1.5
-            p.paragraph_format.keep_with_next = True
+            excluded_from_toc = is_excluded_from_toc(block["text"]) or (toc_idx >= 0 and block_idx < toc_idx)
 
             if block["is_structural"]:
+                style_name = "STO Structural NoTOC" if excluded_from_toc else "STO Structural Heading"
+                p = doc.add_paragraph(style=style_name)
                 p.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 p.paragraph_format.first_line_indent = Cm(0)
+                p.paragraph_format.line_spacing = 1.5
                 p.paragraph_format.space_before = Pt(0)
                 p.paragraph_format.space_after = Pt(12)
-                _add_styled_run(p, block["text"].upper(), size_pt=14, bold=True)
+                p.paragraph_format.keep_with_next = True
+                _add_styled_run(p, format_toc_title(block["text"], True), size_pt=14, bold=True)
             else:
+                lvl = min(max(int(block["level"]), 1), 3)
+                style_name = "Normal" if excluded_from_toc else f"Heading {lvl}"
+                p = doc.add_paragraph(style=style_name)
                 p.alignment = WD_ALIGN_PARAGRAPH.LEFT
                 p.paragraph_format.first_line_indent = Cm(1.25)
-                p.paragraph_format.space_before = Pt(12)
-                p.paragraph_format.space_after = Pt(8)
-                heading_label = f"{block['number']} {block['text']}" if block["number"] else block["text"]
+                p.paragraph_format.line_spacing = 1.5
+                p.paragraph_format.space_before = Pt(0 if lvl == 1 else (12 if lvl == 2 else 10))
+                p.paragraph_format.space_after = Pt(9 if lvl < 3 else 7)
+                p.paragraph_format.keep_with_next = True
+                clean_title = normalize_dashes(format_toc_title(block["text"], False))
+                heading_label = f"{block['number']} {clean_title}" if block["number"] else clean_title
                 _add_styled_run(p, heading_label, size_pt=14, bold=True)
             continue
 
         if btype == "paragraph":
             first_content_block = False
-            p = doc.add_paragraph()
+            p = doc.add_paragraph(style="Normal")
             p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
             p.paragraph_format.first_line_indent = Cm(1.25)
             p.paragraph_format.line_spacing = 1.5
@@ -666,21 +1207,21 @@ def _append_body_blocks(
         if btype == "list":
             first_content_block = False
             for item in block["items"]:
-                p = doc.add_paragraph()
+                p = doc.add_paragraph(style="STO List Item")
                 p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
                 extra_indent = item.indent_level * 0.6
                 p.paragraph_format.left_indent = Cm(extra_indent)
                 p.paragraph_format.first_line_indent = Cm(1.25)
                 p.paragraph_format.line_spacing = 1.5
                 p.paragraph_format.space_after = Pt(0)
-                _add_styled_run(p, f"{item.prefix} ", size_pt=14)
+                _add_styled_run(p, f"{normalize_dashes(item.prefix)} ", size_pt=14)
                 _add_formatted_inline(p, item.text, parsed.citation_map, size_pt=14)
             continue
 
         if btype == "table":
             first_content_block = False
             # STO 6.2.4: left-aligned without paragraph indent above table
-            p_cap = doc.add_paragraph()
+            p_cap = doc.add_paragraph(style="STO Table Caption")
             p_cap.alignment = WD_ALIGN_PARAGRAPH.LEFT
             p_cap.paragraph_format.first_line_indent = Cm(0)
             p_cap.paragraph_format.space_before = Pt(8)
@@ -688,10 +1229,12 @@ def _append_body_blocks(
             p_cap.paragraph_format.keep_with_next = True
             _add_styled_run(
                 p_cap,
-                format_table_caption(
-                    block["table_number"],
-                    block["title"],
-                    bool(block.get("title_explicit")),
+                normalize_dashes(
+                    format_table_caption(
+                        block["table_number"],
+                        block["title"],
+                        bool(block.get("title_explicit")),
+                    )
                 ),
                 size_pt=14,
             )
@@ -721,10 +1264,12 @@ def _append_body_blocks(
                     if c_idx < len(widths):
                         cell.width = Mm(avail_mm * (widths[c_idx] / 100.0))
                     cp = cell.paragraphs[0]
+                    cp.style = doc.styles["STO Table Text"]
                     cp.alignment = WD_ALIGN_PARAGRAPH.CENTER
                     cp.paragraph_format.first_line_indent = Cm(0)
                     cp.paragraph_format.line_spacing = 1.15
-                    _add_styled_run(cp, headers[c_idx] if c_idx < len(headers) else "-", size_pt=tbl_font, bold=True)
+                    raw_hdr = headers[c_idx] if c_idx < len(headers) else "-"
+                    _add_styled_run(cp, normalize_dashes(raw_hdr), size_pt=tbl_font, bold=True)
                 r_offset = 1
 
             for r_idx, row_vals in enumerate(rows):
@@ -735,20 +1280,22 @@ def _append_body_blocks(
                     if c_idx < len(widths):
                         cell.width = Mm(avail_mm * (widths[c_idx] / 100.0))
                     cp = cell.paragraphs[0]
+                    cp.style = doc.styles["STO Table Text"]
                     cp.alignment = WD_ALIGN_PARAGRAPH.LEFT
                     cp.paragraph_format.first_line_indent = Cm(0)
                     cp.paragraph_format.line_spacing = 1.15
                     val = row_vals[c_idx] if c_idx < len(row_vals) and row_vals[c_idx] else "-"
-                    _add_styled_run(cp, val, size_pt=tbl_font)
+                    _add_styled_run(cp, normalize_dashes(val), size_pt=tbl_font)
 
-            p_after = doc.add_paragraph()
+            p_after = doc.add_paragraph(style="Normal")
+            p_after.paragraph_format.first_line_indent = Cm(0)
             p_after.paragraph_format.space_after = Pt(6)
             continue
 
         if btype == "figure":
             first_content_block = False
             stream = _resolve_image_stream(block["src"], assets_map)
-            p_img = doc.add_paragraph()
+            p_img = doc.add_paragraph(style="Normal")
             p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
             p_img.paragraph_format.first_line_indent = Cm(0)
             p_img.paragraph_format.space_before = Pt(8)
@@ -772,13 +1319,13 @@ def _append_body_blocks(
                     stream.seek(0)
                     p_img.add_run().add_picture(stream, width=Mm(140))
             else:
-                _add_styled_run(p_img, f"[Изображение: {block['title']}]", size_pt=12, italic=True)
+                _add_styled_run(p_img, f"[Изображение: {normalize_dashes(block['title'])}]", size_pt=12, italic=True)
 
-            p_cap = doc.add_paragraph()
+            p_cap = doc.add_paragraph(style="STO Figure Caption")
             p_cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
             p_cap.paragraph_format.first_line_indent = Cm(0)
             p_cap.paragraph_format.space_after = Pt(8)
-            _add_styled_run(p_cap, f"Рисунок {block['figure_number']} – {block['title']}", size_pt=14)
+            _add_styled_run(p_cap, normalize_dashes(f"Рисунок {block['figure_number']} – {block['title']}"), size_pt=14)
             continue
 
         if btype == "formula":
@@ -793,11 +1340,12 @@ def _append_body_blocks(
                 _set_cell_borders(c, False, False, False, False)
 
             p_mid = c_mid.paragraphs[0]
+            p_mid.style = doc.styles["STO Formula"]
             p_mid.alignment = WD_ALIGN_PARAGRAPH.CENTER
             p_mid.paragraph_format.first_line_indent = Cm(0)
             p_mid.paragraph_format.space_before = Pt(6)
             p_mid.paragraph_format.space_after = Pt(6)
-            omml = _latex_to_omml_element(block["latex"])
+            omml = _latex_to_omml_element(block["latex"], display_mode=True)
             if omml is not None:
                 p_mid._p.append(omml)
             else:
@@ -808,7 +1356,8 @@ def _append_body_blocks(
             p_num.paragraph_format.first_line_indent = Cm(0)
             p_num.paragraph_format.space_before = Pt(6)
             p_num.paragraph_format.space_after = Pt(6)
-            _add_styled_run(p_num, f"({block['formula_number']})", size_pt=14)
+            if block.get("formula_number"):
+                _add_styled_run(p_num, f"({block['formula_number']})", size_pt=14)
             continue
 
         if btype == "bibliography":
@@ -816,49 +1365,54 @@ def _append_body_blocks(
                 first_content_block = False
             else:
                 ensure_page_break()
-                p_hdr = doc.add_paragraph()
+                p_hdr = doc.add_paragraph(style="STO Structural Heading")
                 p_hdr.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 p_hdr.paragraph_format.first_line_indent = Cm(0)
                 p_hdr.paragraph_format.space_after = Pt(12)
-                _add_styled_run(p_hdr, "СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ", size_pt=14, bold=True)
+                p_hdr.paragraph_format.keep_with_next = True
+                _add_styled_run(p_hdr, "Список использованных источников", size_pt=14, bold=True)
 
             for idx, src in enumerate(block["sources"], start=1):
-                p_item = doc.add_paragraph()
+                p_item = doc.add_paragraph(style="STO Bibliography Item")
                 p_item.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
                 p_item.paragraph_format.first_line_indent = Cm(1.25)
                 p_item.paragraph_format.line_spacing = 1.5
-                p_item.paragraph_format.space_after = Pt(2)
+                p_item.paragraph_format.space_after = Pt(0)
                 # STO 5.9.1: Arabic numeral WITHOUT dot and with paragraph indent
-                _add_styled_run(p_item, f"{idx} {format_sto_bib_record(src)}", size_pt=14)
+                _add_styled_run(p_item, normalize_dashes(f"{idx} {format_sto_bib_record(src)}"), size_pt=14)
             continue
 
         if btype == "appendix":
             ensure_page_break()
-            p_a = doc.add_paragraph()
+            p_a = doc.add_paragraph(style="STO Structural Heading")
             p_a.alignment = WD_ALIGN_PARAGRAPH.CENTER
             p_a.paragraph_format.first_line_indent = Cm(0)
             p_a.paragraph_format.space_after = Pt(4)
-            _add_styled_run(p_a, f"ПРИЛОЖЕНИЕ {block['letter']}", size_pt=14, bold=True)
+            p_a.paragraph_format.keep_with_next = True
+            _add_styled_run(p_a, f"Приложение {block['letter']}", size_pt=14, bold=True)
 
-            p_t = doc.add_paragraph()
+            p_t = doc.add_paragraph(style="Normal")
             p_t.alignment = WD_ALIGN_PARAGRAPH.CENTER
             p_t.paragraph_format.first_line_indent = Cm(0)
             p_t.paragraph_format.space_after = Pt(6)
+            p_t.paragraph_format.keep_with_next = True
             _add_styled_run(p_t, f"({block['appendix_type']})", size_pt=14, italic=True)
 
             if block["title"]:
-                p_ttl = doc.add_paragraph()
+                p_ttl = doc.add_paragraph(style="Normal")
                 p_ttl.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 p_ttl.paragraph_format.first_line_indent = Cm(0)
                 p_ttl.paragraph_format.space_after = Pt(12)
-                _add_styled_run(p_ttl, block["title"], size_pt=14, bold=True)
+                p_ttl.paragraph_format.keep_with_next = True
+                _add_styled_run(p_ttl, normalize_dashes(block["title"]), size_pt=14, bold=True)
 
             for para_line in block["content"].splitlines():
                 if para_line.strip():
-                    p_c = doc.add_paragraph()
+                    p_c = doc.add_paragraph(style="Normal")
                     p_c.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
                     p_c.paragraph_format.first_line_indent = Cm(1.25)
                     p_c.paragraph_format.line_spacing = 1.5
+                    p_c.paragraph_format.space_after = Pt(0)
                     _add_formatted_inline(p_c, para_line.strip(), parsed.citation_map, size_pt=14)
 
 
@@ -884,6 +1438,8 @@ def build_docx_bytes(
 
         body_doc = Document()
         _configure_sto_section(body_doc.sections[0], show_first_page_number=True)
+        _register_sto_styles(body_doc)
+        _enable_update_fields(body_doc)
         _append_body_blocks(body_doc, parsed, assets_map, title_enabled=False)
 
         new_sec = base_doc.add_section(WD_SECTION.NEW_PAGE)
@@ -891,17 +1447,16 @@ def build_docx_bytes(
 
         composer = Composer(base_doc)
         composer.append(body_doc)
+        _register_sto_styles(composer.doc)
+        _enable_update_fields(composer.doc)
         buf = io.BytesIO()
         composer.save(buf)
         return buf.getvalue()
 
     doc = Document()
     _configure_sto_section(doc.sections[0], show_first_page_number=not title_enabled)
-
-    # Set default Normal style to Times New Roman 14pt
-    normal_style = doc.styles["Normal"]
-    normal_style.font.name = "Times New Roman"
-    normal_style.font.size = Pt(14)
+    _register_sto_styles(doc)
+    _enable_update_fields(doc)
 
     if title_enabled:
         _render_sto_title_page(doc, title_cfg)

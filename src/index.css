@@ -2,9 +2,31 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --color-canvas: 246 245 241;
+  --color-surface: 255 255 255;
+  --color-subtle: 239 236 230;
+  --color-desk: 234 231 224;
+  --color-ink: 24 24 27;
+  --color-muted: 87 83 78;
+  --color-line: 229 227 220;
+  color-scheme: light;
+}
+
+.dark {
+  --color-canvas: 15 17 21;
+  --color-surface: 23 26 33;
+  --color-subtle: 34 38 48;
+  --color-desk: 11 13 17;
+  --color-ink: 244 244 245;
+  --color-muted: 161 161 170;
+  --color-line: 45 51 64;
+  color-scheme: dark;
+}
+
 @layer base {
   body {
-    @apply bg-canvas text-ink font-sans antialiased overflow-hidden;
+    @apply bg-canvas text-ink font-sans antialiased overflow-hidden transition-colors duration-150;
   }
 }
 
@@ -21,6 +43,10 @@
 ::-webkit-scrollbar-thumb {
   background: rgba(87, 83, 78, 0.25);
   border-radius: 9999px;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(161, 161, 170, 0.28);
 }
 
 ::-webkit-scrollbar-thumb:hover {

@@ -80,11 +80,11 @@ export const ContextHints: React.FC<ContextHintsProps> = ({
     <div className="border-t border-line bg-canvas/85 px-4 py-2 text-xs">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="p-1 rounded-md bg-brand-50 text-brand-700 border border-brand-200 shrink-0">
+          <span className="p-1 rounded-md bg-brand-50 dark:bg-brand-950/60 text-brand-700 dark:text-brand-300 border border-brand-200 dark:border-brand-800 shrink-0">
             <BookOpen className="w-3.5 h-3.5" />
           </span>
           <span className="font-bold text-ink truncate">{title}</span>
-          <span className="text-[10px] px-2 py-0.5 rounded-full bg-surface text-brand-700 border border-line font-mono font-semibold shrink-0">
+          <span className="text-[10px] px-2 py-0.5 rounded-full bg-surface text-brand-700 dark:text-brand-300 border border-line font-mono font-semibold shrink-0">
             {ruleCode}
           </span>
           <span className="text-muted text-[11px] hidden md:inline shrink-0">
