@@ -164,4 +164,68 @@ describe('lintDocument — рисунки', () => {
       true
     );
   });
+
+  it('предупреждает о таблице без ссылки в тексте (STO-6.2.1) и снимает после добавления ссылки', () => {
+    const unreferenced = [
+      '# РАЗДЕЛ',
+      '',
+      'Текст без упоминания.',
+      '',
+      ':::table [title="Показатели"]',
+      'А, Б',
+      '1, 2',
+      ':::',
+    ].join('\n');
+    const warnIssues = lint(unreferenced);
+    expect(warnIssues.some((i) => i.severity === 'warning' && i.ruleCode === 'STO-6.2.1')).toBe(
+      true
+    );
+
+    const referenced = [
+      '# РАЗДЕЛ',
+      '',
+      'Данные приведены в таблице 1.',
+      '',
+      ':::table [title="Показатели"]',
+      'А, Б',
+      '1, 2',
+      ':::',
+    ].join('\n');
+    expect(lint(referenced).some((i) => i.ruleCode === 'STO-6.2.1')).toBe(false);
+
+    const rangeReferenced = [
+      '# РАЗДЕЛ',
+      '',
+      'Результаты представлены в таблицах 1–2.',
+      '',
+      ':::table [title="Первая"]',
+      'А, Б',
+      '1, 2',
+      ':::',
+      '',
+      ':::table [title="Вторая"]',
+      'В, Г',
+      '3, 4',
+      ':::',
+    ].join('\n');
+    expect(lint(rangeReferenced).some((i) => i.ruleCode === 'STO-6.2.1')).toBe(false);
+  });
+
+  it('предупреждает о рисунке без ссылки в тексте (STO-6.1.1) и снимает после добавления ссылки', () => {
+    const unreferenced = ['# РАЗДЕЛ', '', 'Текст без рисунка.', '', '![Схема](asset://1)'].join(
+      '\n'
+    );
+    expect(
+      lint(unreferenced).some((i) => i.severity === 'warning' && i.ruleCode === 'STO-6.1.1')
+    ).toBe(true);
+
+    const referenced = [
+      '# РАЗДЕЛ',
+      '',
+      'Архитектура показана на рисунке 1.',
+      '',
+      '![Схема](asset://1)',
+    ].join('\n');
+    expect(lint(referenced).some((i) => i.ruleCode === 'STO-6.1.1')).toBe(false);
+  });
 });

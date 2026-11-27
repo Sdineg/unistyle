@@ -16,6 +16,7 @@ import {
   Moon,
 } from 'lucide-react';
 import { ParseResult } from '../core/parser';
+import { formatShortUserDisplayName } from '../core/personName';
 import { LintMessage, TitlePageConfig, UserProfile } from '../types/document';
 
 interface HeaderProps {
@@ -266,12 +267,20 @@ export const Header: React.FC<HeaderProps> = ({
                   ? 'bg-brand-50 dark:bg-brand-950/60 text-brand-700 dark:text-brand-300 border-brand-200 dark:border-brand-800 ring-2 ring-brand-500/20'
                   : 'bg-subtle hover:bg-line/70 text-ink border-transparent'
               }`}
-              title={view === 'cabinet' ? 'Вернуться в редактор' : `Личный кабинет (${user.email})`}
+              title={
+                view === 'cabinet'
+                  ? `Вернуться в редактор (${user.full_name})`
+                  : `${user.full_name} (${user.email})`
+              }
             >
               <span className="w-5 h-5 rounded-full bg-brand-600 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
-                {user.full_name.charAt(0).toUpperCase()}
+                {(formatShortUserDisplayName(user.full_name) || user.full_name)
+                  .charAt(0)
+                  .toUpperCase()}
               </span>
-              <span className="hidden sm:inline max-w-[110px] truncate">{user.full_name.split(' ')[0]}</span>
+              <span className="hidden sm:inline max-w-[110px] truncate">
+                {formatShortUserDisplayName(user.full_name) || user.full_name}
+              </span>
             </button>
             <button
               type="button"

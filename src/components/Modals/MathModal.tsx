@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import katex from 'katex';
 import { Modal } from '../UI/Modal';
+import { sanitizeLatexInput } from '../../core/latexToOmml';
 import { Sigma, Check } from 'lucide-react';
 
 interface MathModalProps {
@@ -16,33 +17,46 @@ export const MathModal: React.FC<MathModalProps> = ({ isOpen, onClose, onInsert 
   const [renderError, setRenderError] = useState<string | null>(null);
   const previewRef = useRef<HTMLDivElement>(null);
 
+  const normalizedLatex = sanitizeLatexInput(latex);
+
   useEffect(() => {
-    if (!previewRef.current) return;
+    if (!isOpen || !previewRef.current) return;
+    setRenderError(null);
+    if (!normalizedLatex) {
+      previewRef.current.innerHTML = '';
+      setRenderError('Введите выражение LaTeX');
+      return;
+    }
     try {
-      katex.render(latex || ' ', previewRef.current, {
+      katex.render(normalizedLatex, previewRef.current, {
         displayMode: isBlock,
         throwOnError: true,
       });
-      setRenderError(null);
-    } catch (err: any) {
-      setRenderError(err.message || 'Ошибка в формуле LaTeX');
+    } catch (err: unknown) {
+      previewRef.current.innerHTML = '';
+      setRenderError(err instanceof Error ? err.message : 'Ошибка в формуле LaTeX');
     }
-  }, [latex, isBlock]);
+  }, [normalizedLatex, isBlock, isOpen]);
 
   const insertSymbol = (sym: string) => {
     setLatex((prev) => prev + sym);
   };
 
   const handleInsert = () => {
-    if (renderError) return;
+    if (renderError || !normalizedLatex) return;
     let snippet = '';
     if (isBlock) {
-      snippet = `\n$$ ${latex.trim()} $$\n`;
-      if (explanation.trim()) {
-        snippet += `\nгде ${explanation.trim()}\n`;
+      snippet = `\n$$ ${normalizedLatex} $$\n`;
+      const cleanExpl = explanation
+        .trim()
+        .replace(/^где\s+/i, '')
+        .replace(/\s*—\s*/g, ' – ')
+        .replace(/\s+;/g, ';');
+      if (cleanExpl) {
+        snippet += `\nгде ${cleanExpl}\n`;
       }
     } else {
-      snippet = `$${latex.trim()}$`;
+      snippet = `$${normalizedLatex}$`;
     }
     onInsert(snippet);
     onClose();
@@ -140,12 +154,16 @@ export const MathModal: React.FC<MathModalProps> = ({ isOpen, onClose, onInsert 
             {isBlock && <span className="text-[11px] font-mono">(1)</span>}
           </div>
           <div className="min-h-16 p-4 bg-white rounded-xl border border-line flex items-center justify-center text-black overflow-x-auto">
-            {renderError ? (
-              <div className="text-xs text-rose-600 font-medium">{renderError}</div>
-            ) : (
-              <div ref={previewRef} className="text-base" />
+            {renderError && (
+              <div className="text-xs text-rose-600 font-medium text-center">{renderError}</div>
             )}
+            <div ref={previewRef} className={renderError ? 'hidden' : 'text-base'} />
           </div>
+          {normalizedLatex !== latex.trim() && normalizedLatex && !renderError && (
+            <div className="text-[11px] text-muted mt-1">
+              Обёртки окружений (equation, label, доллары) автоматически очищены.
+            </div>
+          )}
         </div>
 
         {isBlock && (

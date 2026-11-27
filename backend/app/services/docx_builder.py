@@ -34,6 +34,8 @@ from app.services.data_uri import (
     rasterize_svg_to_png,
 )
 from app.services.sto_parser import (
+    build_title_render_model,
+    format_formula_explanation,
     format_sto_bib_record,
     format_table_caption,
     format_toc_title,
@@ -522,9 +524,31 @@ def _mathml_to_omml_element(mathml_str: str, display_mode: bool = False) -> etre
         return None
 
 
+def _sanitize_latex_input(raw: str) -> str:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return ""
+    cleaned = re.sub(r"\\begin\{(?:equation|align|gather|multline)\*?\}", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\\end\{(?:equation|align|gather|multline)\*?\}", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\\label\{[^}]*\}", "", cleaned)
+    cleaned = re.sub(r"\\tag\*?\{[^}]*\}", "", cleaned)
+    cleaned = cleaned.strip()
+    if (
+        (cleaned.startswith("$$") and cleaned.endswith("$$") and len(cleaned) >= 4)
+        or (cleaned.startswith(r"\[") and cleaned.endswith(r"\]") and len(cleaned) >= 4)
+    ):
+        cleaned = cleaned[2:-2].strip()
+    elif cleaned.startswith("$") and cleaned.endswith("$") and len(cleaned) >= 2:
+        cleaned = cleaned[1:-1].strip()
+    return re.sub(r"\s*\n+\s*", " ", cleaned).strip()
+
+
 def _latex_to_omml_element(latex: str, display_mode: bool = False) -> etree._Element | None:
     try:
-        mathml_str = latex_to_mathml(latex)
+        cleaned = _sanitize_latex_input(latex)
+        if not cleaned:
+            return None
+        mathml_str = latex_to_mathml(cleaned)
         return _mathml_to_omml_element(mathml_str, display_mode=display_mode)
     except Exception:
         return None
@@ -606,27 +630,14 @@ def _resolve_image_stream(src: str, assets_map: dict[str, Path]) -> io.BytesIO |
 
 
 def _render_sto_title_page(doc: Document, title_cfg: dict[str, Any]) -> None:
-    """Render Samara University title page strictly matching STO 02068410-004-2018 Appendix A."""
+    """Render Samara University title page strictly matching STO 02068410-004-2018 Appendix A / VKR."""
     ministry = title_cfg.get("ministry") or "МИНИСТЕРСТВО НАУКИ И ВЫСШЕГО ОБРАЗОВАНИЯ РОССИЙСКОЙ ФЕДЕРАЦИИ"
     university = title_cfg.get("university") or (
         "ФЕДЕРАЛЬНОЕ ГОСУДАРСТВЕННОЕ АВТОНОМНОЕ ОБРАЗОВАТЕЛЬНОЕ УЧРЕЖДЕНИЕ ВЫСШЕГО ОБРАЗОВАНИЯ\n"
         "«САМАРСКИЙ НАЦИОНАЛЬНЫЙ ИССЛЕДОВАТЕЛЬСКИЙ УНИВЕРСИТЕТ ИМЕНИ АКАДЕМИКА С. П. КОРОЛЕВА»\n"
         "(Самарский университет)"
     )
-    institute = title_cfg.get("institute", "")
-    faculty = title_cfg.get("faculty", "")
-    department = title_cfg.get("department", "")
-    work_type = title_cfg.get("workType") or "КУРСОВАЯ РАБОТА"
-    topic = title_cfg.get("topic") or "Тема работы"
-    direction = title_cfg.get("direction", "")
-    edu_level = title_cfg.get("educationLevel", "")
-    profile = title_cfg.get("profile", "")
-    student_name = title_cfg.get("studentName") or "И. О. Фамилия"
-    student_group = title_cfg.get("studentGroup", "")
-    supervisor_name = title_cfg.get("supervisorName") or "И. О. Фамилия"
-    supervisor_title = title_cfg.get("supervisorTitle", "")
-    consultant_name = title_cfg.get("consultantName", "")
-    normocontrol_name = title_cfg.get("normocontrolName", "")
+    model = build_title_render_model(title_cfg)
     city = title_cfg.get("city") or "Самара"
     year = title_cfg.get("year") or "2026"
 
@@ -641,14 +652,14 @@ def _render_sto_title_page(doc: Document, title_cfg: dict[str, Any]) -> None:
         p.paragraph_format.space_after = Pt(space_after)
         _add_styled_run(p, text, size_pt=sz, bold=bold)
 
-    for line in [institute, faculty, department]:
-        if line and line.strip():
+    for line in [model["institute"], model["faculty"], " " if model["needs_faculty_spacer"] else "", model["department"]]:
+        if line:
             p = doc.add_paragraph()
             p.alignment = WD_ALIGN_PARAGRAPH.CENTER
             p.paragraph_format.first_line_indent = Cm(0)
             p.paragraph_format.line_spacing = 1.15
             p.paragraph_format.space_after = Pt(2)
-            _add_styled_run(p, line.strip(), size_pt=12)
+            _add_styled_run(p, line.strip() or " ", size_pt=12)
 
     spacer = doc.add_paragraph()
     spacer.paragraph_format.space_before = Pt(36)
@@ -657,35 +668,26 @@ def _render_sto_title_page(doc: Document, title_cfg: dict[str, Any]) -> None:
     p_wt.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p_wt.paragraph_format.first_line_indent = Cm(0)
     p_wt.paragraph_format.space_after = Pt(14)
-    _add_styled_run(p_wt, work_type.upper(), size_pt=14, bold=False)
+    _add_styled_run(p_wt, model["work_type"], size_pt=14, bold=False)
 
     p_topic = doc.add_paragraph()
     p_topic.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p_topic.paragraph_format.first_line_indent = Cm(0)
     p_topic.paragraph_format.space_after = Pt(14)
-    _add_styled_run(p_topic, f"«{topic}»", size_pt=14, bold=True)
+    _add_styled_run(p_topic, model["topic_text"], size_pt=14, bold=True)
 
-    for sub in [direction, edu_level, profile]:
-        if sub and sub.strip():
-            p_sub = doc.add_paragraph()
-            p_sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            p_sub.paragraph_format.first_line_indent = Cm(0)
-            p_sub.paragraph_format.line_spacing = 1.15
-            p_sub.paragraph_format.space_after = Pt(2)
-            _add_styled_run(p_sub, sub.strip(), size_pt=12)
+    for sub in model["subtitle_lines"]:
+        p_sub = doc.add_paragraph()
+        p_sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p_sub.paragraph_format.first_line_indent = Cm(0)
+        p_sub.paragraph_format.line_spacing = 1.15
+        p_sub.paragraph_format.space_after = Pt(2)
+        _add_styled_run(p_sub, sub, size_pt=12)
 
     spacer2 = doc.add_paragraph()
     spacer2.paragraph_format.space_before = Pt(42)
 
-    # Signature rows per Appendix A (left label + line + right I.O. Surname)
-    sig_rows: list[tuple[str, str]] = [
-        (f"Студент{(' гр. ' + student_group) if student_group else ''} _________________________", student_name),
-        (f"Руководитель{(' (' + supervisor_title + ')') if supervisor_title else ''} ______________", supervisor_name),
-    ]
-    if consultant_name and consultant_name.strip():
-        sig_rows.append(("Консультант (при наличии) _____________________", consultant_name.strip()))
-    if normocontrol_name and normocontrol_name.strip():
-        sig_rows.append(("Нормоконтролер (при наличии) ________________", normocontrol_name.strip()))
+    sig_rows: list[tuple[str, str]] = model["sig_rows"]
 
     sig_table = doc.add_table(rows=len(sig_rows), cols=2)
     sig_table.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -722,6 +724,41 @@ def _estimate_paragraph_lines(text: str) -> int:
     return max(1, math.ceil(len(text) / _CHARS_PER_LINE))
 
 
+def _estimate_table_row_lines(row: list[str], col_count: int) -> float:
+    safe_cols = max(1, col_count)
+    chars_per_cell_line = max(14, 72 // safe_cols)
+    max_wrapped = 1
+    for cell in row:
+        length = len((cell or "").strip())
+        if length > chars_per_cell_line:
+            max_wrapped = max(max_wrapped, math.ceil(length / chars_per_cell_line))
+    return 1.5 if max_wrapped == 1 else max_wrapped * 1.15
+
+
+def _split_table_rows_for_docx(
+    rows: list[list[str]],
+    col_count: int,
+    max_lines: float = 28.5,
+) -> list[list[list[str]]]:
+    if not rows:
+        return [[]]
+    chunks: list[list[list[str]]] = []
+    current_chunk: list[list[str]] = []
+    used_lines = 0.0
+    for row in rows:
+        row_lines = _estimate_table_row_lines(row, col_count)
+        if current_chunk and used_lines + row_lines > max_lines:
+            chunks.append(current_chunk)
+            current_chunk = [row]
+            used_lines = row_lines
+        else:
+            current_chunk.append(row)
+            used_lines += row_lines
+    if current_chunk:
+        chunks.append(current_chunk)
+    return chunks
+
+
 def _estimate_block_lines(blk: dict[str, Any], heading_count: int) -> float:
     """Rough line estimate used to approximate page numbers (A4, 1.5 spacing)."""
     btype = blk["type"]
@@ -732,7 +769,8 @@ def _estimate_block_lines(blk: dict[str, Any], heading_count: int) -> float:
     if btype == "list":
         return sum(_estimate_paragraph_lines(item.text) for item in blk.get("items", []))
     if btype == "table":
-        return 2 + len(blk.get("rows", [])) * 1.5
+        col_count = max(len(blk.get("headers", [])), 1)
+        return 2 + sum(_estimate_table_row_lines(r, col_count) for r in blk.get("rows", []))
     if btype == "figure":
         return 14
     if btype == "formula":
@@ -940,6 +978,13 @@ def _register_sto_styles(doc: Document) -> None:
     s_frm.paragraph_format.line_spacing = 1.5
     s_frm.paragraph_format.space_before = Pt(6)
     s_frm.paragraph_format.space_after = Pt(6)
+
+    s_fexp = _get_or_create_paragraph_style(doc, "STO Formula Explanation", "Normal")
+    _set_style_fonts(s_fexp, size_pt=14)
+    s_fexp.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    s_fexp.paragraph_format.first_line_indent = Cm(0)
+    s_fexp.paragraph_format.line_spacing = 1.5
+    s_fexp.paragraph_format.space_after = Pt(0)
 
     s_bib = _get_or_create_paragraph_style(doc, "STO Bibliography Item", "Normal")
     _set_style_fonts(s_bib, size_pt=14)
@@ -1196,12 +1241,20 @@ def _append_body_blocks(
 
         if btype == "paragraph":
             first_content_block = False
-            p = doc.add_paragraph(style="Normal")
+            is_explanation = bool(block.get("is_formula_explanation"))
+            p = doc.add_paragraph(
+                style="STO Formula Explanation" if is_explanation else "Normal"
+            )
             p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-            p.paragraph_format.first_line_indent = Cm(1.25)
+            p.paragraph_format.first_line_indent = Cm(0 if is_explanation else 1.25)
             p.paragraph_format.line_spacing = 1.5
             p.paragraph_format.space_after = Pt(0)
-            _add_formatted_inline(p, block["text"], parsed.citation_map, size_pt=14)
+            para_text = (
+                format_formula_explanation(block["text"])
+                if is_explanation
+                else block["text"]
+            )
+            _add_formatted_inline(p, para_text, parsed.citation_map, size_pt=14)
             continue
 
         if btype == "list":
@@ -1220,72 +1273,82 @@ def _append_body_blocks(
 
         if btype == "table":
             first_content_block = False
-            # STO 6.2.4: left-aligned without paragraph indent above table
-            p_cap = doc.add_paragraph(style="STO Table Caption")
-            p_cap.alignment = WD_ALIGN_PARAGRAPH.LEFT
-            p_cap.paragraph_format.first_line_indent = Cm(0)
-            p_cap.paragraph_format.space_before = Pt(8)
-            p_cap.paragraph_format.space_after = Pt(4)
-            p_cap.paragraph_format.keep_with_next = True
-            _add_styled_run(
-                p_cap,
-                normalize_dashes(
-                    format_table_caption(
-                        block["table_number"],
-                        block["title"],
-                        bool(block.get("title_explicit")),
-                    )
-                ),
-                size_pt=14,
-            )
-
             headers = block["headers"]
             rows = block["rows"]
             col_count = max(len(headers), len(rows[0]) if rows else 0)
             if col_count == 0:
                 continue
 
-            total_rows = (1 if headers else 0) + len(rows)
-            tbl = doc.add_table(rows=total_rows, cols=col_count)
-            tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
             tbl_font = block["font_size_pt"]
             widths = block["widths"]
             avail_mm = 165.0  # 210 - 30 - 15
+            row_chunks = _split_table_rows_for_docx(rows, col_count)
 
-            r_offset = 0
-            if headers:
-                hdr_row = tbl.rows[0]
-                # Repeat header on page break
-                tr_pr = hdr_row._tr.get_or_add_trPr()
-                tr_pr.append(OxmlElement("w:tblHeader"))
-                for c_idx in range(col_count):
-                    cell = hdr_row.cells[c_idx]
-                    _set_cell_borders(cell)
-                    if c_idx < len(widths):
-                        cell.width = Mm(avail_mm * (widths[c_idx] / 100.0))
-                    cp = cell.paragraphs[0]
-                    cp.style = doc.styles["STO Table Text"]
-                    cp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                    cp.paragraph_format.first_line_indent = Cm(0)
-                    cp.paragraph_format.line_spacing = 1.15
-                    raw_hdr = headers[c_idx] if c_idx < len(headers) else "-"
-                    _add_styled_run(cp, normalize_dashes(raw_hdr), size_pt=tbl_font, bold=True)
-                r_offset = 1
+            for chunk_idx, chunk_rows in enumerate(row_chunks):
+                is_continuation = chunk_idx > 0
+                # STO 6.2.4: left-aligned without paragraph indent above table
+                p_cap = doc.add_paragraph(style="STO Table Caption")
+                p_cap.alignment = WD_ALIGN_PARAGRAPH.LEFT
+                p_cap.paragraph_format.first_line_indent = Cm(0)
+                p_cap.paragraph_format.space_before = Pt(0 if is_continuation else 8)
+                p_cap.paragraph_format.space_after = Pt(4)
+                p_cap.paragraph_format.keep_with_next = True
+                if is_continuation:
+                    p_cap.paragraph_format.page_break_before = True
 
-            for r_idx, row_vals in enumerate(rows):
-                w_row = tbl.rows[r_idx + r_offset]
-                for c_idx in range(col_count):
-                    cell = w_row.cells[c_idx]
-                    _set_cell_borders(cell)
-                    if c_idx < len(widths):
-                        cell.width = Mm(avail_mm * (widths[c_idx] / 100.0))
-                    cp = cell.paragraphs[0]
-                    cp.style = doc.styles["STO Table Text"]
-                    cp.alignment = WD_ALIGN_PARAGRAPH.LEFT
-                    cp.paragraph_format.first_line_indent = Cm(0)
-                    cp.paragraph_format.line_spacing = 1.15
-                    val = row_vals[c_idx] if c_idx < len(row_vals) and row_vals[c_idx] else "-"
-                    _add_styled_run(cp, normalize_dashes(val), size_pt=tbl_font)
+                cap_text = (
+                    f"Продолжение таблицы {block['table_number']}"
+                    if is_continuation
+                    else normalize_dashes(
+                        format_table_caption(
+                            block["table_number"],
+                            block["title"],
+                            bool(block.get("title_explicit")),
+                        )
+                    )
+                )
+                _add_styled_run(p_cap, cap_text, size_pt=14)
+
+                total_rows = (1 if headers else 0) + len(chunk_rows)
+                tbl = doc.add_table(rows=total_rows, cols=col_count)
+                tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+
+                r_offset = 0
+                if headers:
+                    hdr_row = tbl.rows[0]
+                    # Repeat header on page break and keep row intact
+                    tr_pr = hdr_row._tr.get_or_add_trPr()
+                    tr_pr.append(OxmlElement("w:tblHeader"))
+                    tr_pr.append(OxmlElement("w:cantSplit"))
+                    for c_idx in range(col_count):
+                        cell = hdr_row.cells[c_idx]
+                        _set_cell_borders(cell)
+                        if c_idx < len(widths):
+                            cell.width = Mm(avail_mm * (widths[c_idx] / 100.0))
+                        cp = cell.paragraphs[0]
+                        cp.style = doc.styles["STO Table Text"]
+                        cp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                        cp.paragraph_format.first_line_indent = Cm(0)
+                        cp.paragraph_format.line_spacing = 1.15
+                        raw_hdr = headers[c_idx] if c_idx < len(headers) else "-"
+                        _add_styled_run(cp, normalize_dashes(raw_hdr), size_pt=tbl_font, bold=True)
+                    r_offset = 1
+
+                for r_idx, row_vals in enumerate(chunk_rows):
+                    w_row = tbl.rows[r_idx + r_offset]
+                    w_row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+                    for c_idx in range(col_count):
+                        cell = w_row.cells[c_idx]
+                        _set_cell_borders(cell)
+                        if c_idx < len(widths):
+                            cell.width = Mm(avail_mm * (widths[c_idx] / 100.0))
+                        cp = cell.paragraphs[0]
+                        cp.style = doc.styles["STO Table Text"]
+                        cp.alignment = WD_ALIGN_PARAGRAPH.LEFT
+                        cp.paragraph_format.first_line_indent = Cm(0)
+                        cp.paragraph_format.line_spacing = 1.15
+                        val = row_vals[c_idx] if c_idx < len(row_vals) and row_vals[c_idx] else "-"
+                        _add_styled_run(cp, normalize_dashes(val), size_pt=tbl_font)
 
             p_after = doc.add_paragraph(style="Normal")
             p_after.paragraph_format.first_line_indent = Cm(0)

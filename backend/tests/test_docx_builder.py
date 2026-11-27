@@ -215,6 +215,63 @@ class DocxBuilderTests(unittest.TestCase):
         inline_xml = etree.tostring(inline_omml, encoding="unicode")
         self.assertIn('val="subSup"', inline_xml)
 
+    def test_vkr_title_formula_explanation_and_multipage_table_export(self) -> None:
+        rows = "\n".join(f"{idx}, Значение {idx}" for idx in range(1, 31))
+        markdown = (
+            "# РАЗДЕЛ\n\n"
+            "$$E = m c^2$$\n\n"
+            "Где: $E$ - энергия.\n\n"
+            ":::table [title=\"Большая таблица\"]\n"
+            "№, Значение\n"
+            f"{rows}\n"
+            ":::\n"
+        )
+        raw = self.docx_builder.build_docx_bytes(
+            markdown,
+            {
+                "enabled": True,
+                "workType": "ВЫПУСКНАЯ КВАЛИФИКАЦИОННАЯ РАБОТА",
+                "faculty": "",
+                "topic": "Разработка сервиса",
+                "direction": "09.03.01 Информатика",
+                "educationLevel": "Бакалавриат",
+                "studentName": "Иванов Иван Иванович",
+                "supervisorName": "Силантьев Андрей Вячеславович",
+                "city": "Самара",
+                "year": "2026",
+            },
+            {},
+        )
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            styles_xml = zf.read("word/styles.xml").decode("utf-8")
+            doc_xml = zf.read("word/document.xml").decode("utf-8")
+
+        self.assertIn('w:styleId="STOFormulaExplanation"', styles_xml)
+
+        ns = {"w": self.docx_builder.W_NS}
+        doc_root = etree.fromstring(doc_xml.encode("utf-8"))
+        body_text = "".join(doc_root.xpath(".//w:t/text()", namespaces=ns))
+
+        self.assertIn("ВЫПУСКНАЯ КВАЛИФИКАЦИОННАЯ РАБОТА", body_text)
+        self.assertIn("по программе бакалавриата", body_text)
+        self.assertIn("Обучающийся", body_text)
+        self.assertIn("Научный руководитель ВКР", body_text)
+        self.assertIn("И. И. Иванов", body_text)
+        self.assertIn("А. В. Силантьев", body_text)
+        self.assertNotIn("«Разработка сервиса»", body_text)
+
+        self.assertIn("Продолжение таблицы 1", body_text)
+        self.assertIn("w:cantSplit", doc_xml)
+        self.assertIn("w:tblHeader", doc_xml)
+
+        expl_paras = doc_root.xpath(
+            ".//w:p[w:pPr/w:pStyle[@w:val='STOFormulaExplanation']]",
+            namespaces=ns,
+        )
+        self.assertEqual(len(expl_paras), 1)
+        ind_vals = expl_paras[0].xpath("./w:pPr/w:ind/@w:firstLine", namespaces=ns)
+        self.assertTrue(not ind_vals or ind_vals[0] == "0")
+
 
 if __name__ == "__main__":
     unittest.main()

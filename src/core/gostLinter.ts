@@ -2,6 +2,7 @@ import { LintMessage } from '../types/document';
 import {
   advanceQuoteState,
   detectCsvDelimiter,
+  normalizeCsvDelimiterAttr,
   parseCsvRow,
   type CsvDelimiter,
 } from './csvTableParser';
@@ -10,6 +11,31 @@ import { normalizeDashes } from './typography';
 
 const FORBIDDEN_RU_LETTERS = new Set(['Ё', 'З', 'Й', 'О', 'Ч', 'Ь', 'Ъ', 'Ы']);
 const LIST_ITEM_RE = /^(\s*)([-*•—]|(?:\d+|[а-яёa-z])[\.\)])\s+(.*)$/i;
+const TABLE_REF_RE = /(?:таблиц[а-яё]*|табл\.)\s*(?:№\s*)?(\d+(?:\s*(?:[–\-]|,|и)\s*\d+)*)/gi;
+const FIGURE_REF_RE = /(?:рисунк[а-яё]*|рис\.)\s*(?:№\s*)?(\d+(?:\s*(?:[–\-]|,|и)\s*\d+)*)/gi;
+
+function collectReferencedNumbers(prose: string, re: RegExp): Set<number> {
+  const nums = new Set<number>();
+  re.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(prose)) !== null) {
+    const tail = m[1];
+    const rangeMatch = tail.match(/^(\d+)\s*[–\-]\s*(\d+)$/);
+    if (rangeMatch) {
+      const a = parseInt(rangeMatch[1], 10);
+      const b = parseInt(rangeMatch[2], 10);
+      if (a <= b && b - a <= 50) {
+        for (let k = a; k <= b; k++) nums.add(k);
+        continue;
+      }
+    }
+    const singles = tail.match(/\d+/g);
+    if (singles) {
+      for (const s of singles) nums.add(parseInt(s, 10));
+    }
+  }
+  return nums;
+}
 
 function indentLen(raw: string): number {
   return raw.replace(/\t/g, '  ').length;
@@ -30,6 +56,8 @@ export function lintDocument(markdown: string, parseResult: ParseResult): LintMe
   let fenceOpener: 'appendix' | 'other' | null = null;
   let fenceClosedAhead = false;
   let tableCounter = 0;
+  const tableLines: number[] = [];
+  const figureLines: number[] = [];
   let lastHeadingLevel = 0;
   let inDisplayMath = false;
 
@@ -146,7 +174,13 @@ export function lintDocument(markdown: string, parseResult: ParseResult): LintMe
       fenceClosedAhead = hasClose;
       fenceOpener = hasClose ? 'other' : null;
       tableCounter++;
-      tableDelimiter = detectCsvDelimiter(lines.slice(idx + 1, idx + 6).join('\n'));
+      tableLines.push(idx + 1);
+      const delimAttrMatch = line.match(/delimiter=["']([^"']+)["']/i);
+      const explicitDelim = delimAttrMatch
+        ? normalizeCsvDelimiterAttr(delimAttrMatch[1])
+        : undefined;
+      tableDelimiter =
+        explicitDelim || detectCsvDelimiter(lines.slice(idx + 1, idx + 6).join('\n'));
 
       if (/title=["'][^"']+\.["']/.test(line)) {
         errors.push({
@@ -370,6 +404,7 @@ export function lintDocument(markdown: string, parseResult: ParseResult): LintMe
     // 3. Figures (STO 6.1.8)
     const figM = line.match(/^!\[(.*?)\]\((.+)\)$/);
     if (figM) {
+      figureLines.push(idx + 1);
       const figTitle = figM[1].trim();
       if (!figTitle) {
         errors.push({
@@ -395,17 +430,63 @@ export function lintDocument(markdown: string, parseResult: ParseResult): LintMe
     }
   }
 
-  // 4. Appendices (STO 5.10.6)
+  // 4. Appendices (STO 5.10.6) & 5. Table/Figure references (STO 6.1.1, 6.2.1)
+  const proseParts: string[] = [];
   for (const block of parseResult.blocks) {
-    if (block.type === 'appendix' && FORBIDDEN_RU_LETTERS.has(block.letter.toUpperCase())) {
-      errors.push({
-        id: `err_app_letter_${block.letter}`,
-        severity: 'error',
-        category: 'headings',
-        title: `Недопустимая буква приложения: ${block.letter}`,
-        message: 'По СТО п. 5.10.6 запрещено использовать буквы Ё, З, Й, О, Ч, Ь, Ъ, Ы.',
-        ruleCode: 'STO-5.10.6',
-      });
+    if (block.type === 'paragraph') {
+      proseParts.push(block.text);
+    } else if (block.type === 'bullet-list' || block.type === 'numbered-list') {
+      for (const item of block.items) proseParts.push(item.text);
+    } else if (block.type === 'appendix') {
+      if (block.letter && FORBIDDEN_RU_LETTERS.has(block.letter.toUpperCase())) {
+        errors.push({
+          id: `err_app_letter_${block.letter}`,
+          severity: 'error',
+          category: 'headings',
+          title: `Недопустимая буква приложения: ${block.letter}`,
+          message: 'По СТО п. 5.10.6 запрещено использовать буквы Ё, З, Й, О, Ч, Ь, Ъ, Ы.',
+          ruleCode: 'STO-5.10.6',
+        });
+      }
+      if (block.content) proseParts.push(block.content);
+    }
+  }
+
+  const proseText = proseParts.join('\n');
+  const referencedTables = collectReferencedNumbers(proseText, TABLE_REF_RE);
+  const referencedFigures = collectReferencedNumbers(proseText, FIGURE_REF_RE);
+
+  let seenTableIdx = 0;
+  let seenFigureIdx = 0;
+  for (const block of parseResult.blocks) {
+    if (block.type === 'table') {
+      const lineNo = tableLines[seenTableIdx];
+      seenTableIdx++;
+      if (!referencedTables.has(block.tableNumber)) {
+        errors.push({
+          id: `err_tab_ref_${block.tableNumber}`,
+          line: lineNo,
+          severity: 'warning',
+          category: 'tables',
+          title: `Нет ссылки на таблицу ${block.tableNumber} в тексте`,
+          message: `По СТО п. 6.2.1 на каждую таблицу должна быть дана ссылка в тексте документа (например, «в таблице ${block.tableNumber}» или «(см. таблицу ${block.tableNumber})»).`,
+          ruleCode: 'STO-6.2.1',
+        });
+      }
+    } else if (block.type === 'figure') {
+      const lineNo = figureLines[seenFigureIdx];
+      seenFigureIdx++;
+      if (!referencedFigures.has(block.figureNumber)) {
+        errors.push({
+          id: `err_fig_ref_${block.figureNumber}`,
+          line: lineNo,
+          severity: 'warning',
+          category: 'figures',
+          title: `Нет ссылки на рисунок ${block.figureNumber} в тексте`,
+          message: `По СТО п. 6.1.1 на каждый рисунок должна быть дана ссылка в тексте документа (например, «на рисунке ${block.figureNumber}» или «(рисунок ${block.figureNumber})»).`,
+          ruleCode: 'STO-6.1.1',
+        });
+      }
     }
   }
 

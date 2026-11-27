@@ -187,6 +187,36 @@ class AutofixTests(unittest.TestCase):
         self.assertFalse(_has(comment_issues, rule="STO-6.2.4"))
         self.assertFalse(_has(comment_issues, rule="STO-6.2.7"))
 
+    def test_unreferenced_table_and_figure_emit_warnings_and_clear_on_refs(self) -> None:
+        unreferenced_tbl = "# РАЗДЕЛ\n\nТекст.\n\n:::table [title=\"Таблица данных\"]\nA, B\n1, 2\n:::\n"
+        self.assertTrue(_has(_issues(unreferenced_tbl), severity="warning", rule="STO-6.2.1"))
+
+        referenced_tbl = "# РАЗДЕЛ\n\nСм. таблицу 1.\n\n:::table [title=\"Таблица данных\"]\nA, B\n1, 2\n:::\n"
+        self.assertFalse(_has(_issues(referenced_tbl), rule="STO-6.2.1"))
+
+        range_tbl = (
+            "# РАЗДЕЛ\n\nДанные в таблицах 1–2.\n\n"
+            ":::table [title=\"Т1\"]\nA, B\n1, 2\n:::\n\n"
+            ":::table [title=\"Т2\"]\nВ, Г\n3, 4\n:::\n"
+        )
+        self.assertFalse(_has(_issues(range_tbl), rule="STO-6.2.1"))
+
+        unreferenced_fig = "# РАЗДЕЛ\n\nТекст.\n\n![Схема](asset://1)\n"
+        self.assertTrue(_has(_issues(unreferenced_fig), severity="warning", rule="STO-6.1.1"))
+
+        referenced_fig = "# РАЗДЕЛ\n\nПоказано на рис. 1.\n\n![Схема](asset://1)\n"
+        self.assertFalse(_has(_issues(referenced_fig), rule="STO-6.1.1"))
+
+    def test_tsv_table_with_decimal_commas_does_not_mismatch_columns(self) -> None:
+        markdown = (
+            ":::table [title=\"TSV\"]\n"
+            "Показатель\tЗначение\tАвтор\n"
+            "Индекс\t1,25\tИванов, И. И.\n"
+            ":::\n"
+        )
+        issues = _issues(markdown)
+        self.assertFalse(_has(issues, rule="STO-6.2.7"))
+
 
 if __name__ == "__main__":
     unittest.main()

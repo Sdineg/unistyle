@@ -25,6 +25,8 @@ export interface ParagraphBlock {
   type: 'paragraph';
   text: string;
   isFirstAfterHeading?: boolean;
+  isFormulaExplanation?: boolean;
+  isContinuation?: boolean;
 }
 
 export interface ListItem {
@@ -55,6 +57,7 @@ export interface TableBlock {
   rawCsv?: string;
   /** True only when an explicit title="..." attribute was provided. */
   titleExplicit?: boolean;
+  isContinuation?: boolean;
   id: string;
 }
 

@@ -20,12 +20,46 @@ import {
   ImageRun,
 } from 'docx';
 import { saveAs } from 'file-saver';
-import { paginateBlocks, ParseResult } from './parser';
+import { estimateTableRowLines, paginateBlocks, ParseResult } from './parser';
 import { TitlePageConfig, DocumentSettings } from '../types/document';
 import { formatStoBibRecord } from './bibEngine';
 import { formatTableCaption } from './tableCaption';
 import { latexToDocxMath } from './latexToOmml';
-import { formatTocTitle, isExcludedFromToc, normalizeDashes } from './typography';
+import {
+  formatFormulaExplanation,
+  formatTocTitle,
+  isExcludedFromToc,
+  normalizeDashes,
+} from './typography';
+import { buildTitleRenderModel } from './titlePageParser';
+
+function splitTableRowsForDocx(
+  rows: string[][],
+  colCount: number,
+  maxLines = 28.5
+): string[][][] {
+  if (!rows.length) return [[]];
+  const chunks: string[][][] = [];
+  let currentChunk: string[][] = [];
+  let usedLines = 0;
+
+  for (const row of rows) {
+    const rowLines = estimateTableRowLines(row, colCount);
+    if (currentChunk.length > 0 && usedLines + rowLines > maxLines) {
+      chunks.push(currentChunk);
+      currentChunk = [row];
+      usedLines = rowLines;
+    } else {
+      currentChunk.push(row);
+      usedLines += rowLines;
+    }
+  }
+
+  if (currentChunk.length > 0) {
+    chunks.push(currentChunk);
+  }
+  return chunks;
+}
 
 interface PreparedDocxImage {
   data: Uint8Array;
@@ -224,10 +258,12 @@ export async function generateDocxDocument(
 
   // 1. Title Page Section (Samara University - Appendix A of STO 02068410-004-2018)
   if (titleConfig.enabled) {
+    const titleModel = buildTitleRenderModel(titleConfig);
     const titlePageChildren: (Paragraph | Table)[] = [
       new Paragraph({
         alignment: AlignmentType.CENTER,
         spacing: { after: 80, line: 276 },
+        indent: { firstLine: 0 },
         children: [
           new TextRun({
             text: safeText(titleConfig.ministry),
@@ -239,6 +275,7 @@ export async function generateDocxDocument(
       new Paragraph({
         alignment: AlignmentType.CENTER,
         spacing: { after: 140, line: 276 },
+        indent: { firstLine: 0 },
         children: safeText(titleConfig.university).split('\n').map(
           (uLine, uIdx) =>
             new TextRun({
@@ -249,14 +286,15 @@ export async function generateDocxDocument(
             })
         ),
       }),
-      ...(safeText(titleConfig.institute)
+      ...(titleModel.institute
         ? [
             new Paragraph({
               alignment: AlignmentType.CENTER,
               spacing: { after: 40, line: 276 },
+              indent: { firstLine: 0 },
               children: [
                 new TextRun({
-                  text: safeText(titleConfig.institute),
+                  text: titleModel.institute,
                   font: settings.fontFamily,
                   size: 24,
                 }),
@@ -264,14 +302,15 @@ export async function generateDocxDocument(
             }),
           ]
         : []),
-      ...(safeText(titleConfig.faculty)
+      ...(titleModel.faculty
         ? [
             new Paragraph({
               alignment: AlignmentType.CENTER,
               spacing: { after: 40, line: 276 },
+              indent: { firstLine: 0 },
               children: [
                 new TextRun({
-                  text: safeText(titleConfig.faculty),
+                  text: titleModel.faculty,
                   font: settings.fontFamily,
                   size: 24,
                 }),
@@ -279,14 +318,31 @@ export async function generateDocxDocument(
             }),
           ]
         : []),
-      ...(safeText(titleConfig.department)
+      ...(titleModel.needsFacultySpacer
+        ? [
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              spacing: { after: 40, line: 276 },
+              indent: { firstLine: 0 },
+              children: [
+                new TextRun({
+                  text: ' ',
+                  font: settings.fontFamily,
+                  size: 24,
+                }),
+              ],
+            }),
+          ]
+        : []),
+      ...(titleModel.department
         ? [
             new Paragraph({
               alignment: AlignmentType.CENTER,
               spacing: { after: 120, line: 276 },
+              indent: { firstLine: 0 },
               children: [
                 new TextRun({
-                  text: safeText(titleConfig.department),
+                  text: titleModel.department,
                   font: settings.fontFamily,
                   size: 24,
                 }),
@@ -294,13 +350,14 @@ export async function generateDocxDocument(
             }),
           ]
         : []),
-      new Paragraph({ spacing: { before: 700 } }),
+      new Paragraph({ spacing: { before: 700 }, indent: { firstLine: 0 } }),
       new Paragraph({
         alignment: AlignmentType.CENTER,
         spacing: { after: 240 },
+        indent: { firstLine: 0 },
         children: [
           new TextRun({
-            text: safeText(titleConfig.workType).toUpperCase(),
+            text: titleModel.workType,
             font: settings.fontFamily,
             size: baseFontSizeHalfPoints,
           }),
@@ -309,9 +366,10 @@ export async function generateDocxDocument(
       new Paragraph({
         alignment: AlignmentType.CENTER,
         spacing: { after: 240 },
+        indent: { firstLine: 0 },
         children: [
           new TextRun({
-            text: `«${safeText(titleConfig.topic)}»`,
+            text: titleModel.topicText,
             font: settings.fontFamily,
             size: baseFontSizeHalfPoints,
             bold: true,
@@ -320,67 +378,31 @@ export async function generateDocxDocument(
       }),
     ];
 
-    for (const sub of [
-      safeText(titleConfig.direction),
-      safeText(titleConfig.educationLevel),
-      safeText(titleConfig.profile),
-    ]) {
-      if (sub && sub.trim()) {
-        titlePageChildren.push(
-          new Paragraph({
-            alignment: AlignmentType.CENTER,
-            spacing: { after: 40, line: 276 },
-            children: [
-              new TextRun({
-                text: sub.trim(),
-                font: settings.fontFamily,
-                size: 24,
-              }),
-            ],
-          })
-        );
-      }
+    for (const sub of titleModel.subtitleLines) {
+      titlePageChildren.push(
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { after: 40, line: 276 },
+          indent: { firstLine: 0 },
+          children: [
+            new TextRun({
+              text: sub,
+              font: settings.fontFamily,
+              size: 24,
+            }),
+          ],
+        })
+      );
     }
 
-    titlePageChildren.push(new Paragraph({ spacing: { before: 900 } }));
-
-    const sigPairs: [string, string][] = [
-      [
-        `Студент${
-          safeText(titleConfig.studentGroup)
-            ? ' гр. ' + safeText(titleConfig.studentGroup)
-            : ''
-        } _______________________`,
-        safeText(titleConfig.studentName),
-      ],
-      [
-        `Руководитель${
-          safeText(titleConfig.supervisorTitle)
-            ? ' (' + safeText(titleConfig.supervisorTitle) + ')'
-            : ''
-        } ______________`,
-        safeText(titleConfig.supervisorName),
-      ],
-    ];
-    if (safeText(titleConfig.consultantName)) {
-      sigPairs.push([
-        'Консультант (при наличии) __________________',
-        safeText(titleConfig.consultantName),
-      ]);
-    }
-    if (safeText(titleConfig.normocontrolName)) {
-      sigPairs.push([
-        'Нормоконтролер (при наличии) _____________',
-        safeText(titleConfig.normocontrolName),
-      ]);
-    }
+    titlePageChildren.push(new Paragraph({ spacing: { before: 900 }, indent: { firstLine: 0 } }));
 
     const noBorder = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' };
     titlePageChildren.push(
       new Table({
         width: { size: 100, type: WidthType.PERCENTAGE },
-        rows: sigPairs.map(
-          ([left, right]) =>
+        rows: titleModel.sigRows.map(
+          ({ left, right }) =>
             new TableRow({
               children: [
                 new TableCell({
@@ -390,6 +412,7 @@ export async function generateDocxDocument(
                     new Paragraph({
                       alignment: AlignmentType.LEFT,
                       spacing: { after: 100 },
+                      indent: { firstLine: 0 },
                       children: [new TextRun({ text: left, font: settings.fontFamily, size: 24 })],
                     }),
                   ],
@@ -401,6 +424,7 @@ export async function generateDocxDocument(
                     new Paragraph({
                       alignment: AlignmentType.RIGHT,
                       spacing: { after: 100 },
+                      indent: { firstLine: 0 },
                       children: [new TextRun({ text: right, font: settings.fontFamily, size: 24 })],
                     }),
                   ],
@@ -409,7 +433,7 @@ export async function generateDocxDocument(
             })
         ),
       }),
-      new Paragraph({ spacing: { before: 800 } }),
+      new Paragraph({ spacing: { before: 800 }, indent: { firstLine: 0 } }),
       new Paragraph({
         alignment: AlignmentType.CENTER,
         children: [
@@ -656,13 +680,17 @@ export async function generateDocxDocument(
 
       case 'paragraph': {
         isFirstContentBlock = false;
+        const isExplanation = !!block.isFormulaExplanation;
+        const paraText = isExplanation
+          ? formatFormulaExplanation(block.text)
+          : block.text;
         mainChildren.push(
           new Paragraph({
-            style: 'Normal',
+            style: isExplanation ? 'STOFormulaExplanation' : 'Normal',
             alignment: AlignmentType.JUSTIFIED,
             spacing: { after: 0, line: lineSpacing },
-            indent: { firstLine: indentTwips },
-            children: formatTextRuns(block.text),
+            indent: { firstLine: isExplanation ? 0 : indentTwips },
+            children: formatTextRuns(paraText),
           })
         );
         break;
@@ -695,96 +723,108 @@ export async function generateDocxDocument(
 
       case 'table': {
         isFirstContentBlock = false;
-        // STO 6.2.4: left-aligned without paragraph indent
-        mainChildren.push(
-          new Paragraph({
-            style: 'STOTableCaption',
-            alignment: AlignmentType.LEFT,
-            spacing: { before: 200, after: 100, line: lineSpacing },
-            indent: { firstLine: 0 },
-            keepNext: true,
-            children: [
-              new TextRun({
-                text: normalizeDashes(formatTableCaption(block)),
-                font: settings.fontFamily,
-                size: baseFontSizeHalfPoints,
-              }),
-            ],
-          })
-        );
-
         const numCols = Math.max(block.headers.length, ...block.rows.map((r) => r.length), 1);
         const colWidthPercent = 100 / numCols;
         const tableFontSize = (block.fontSizePt || 12) * 2;
         const tableBorder = { style: BorderStyle.SINGLE, size: 4, color: '000000' };
-        const rows: TableRow[] = [];
+        const rowChunks = splitTableRowsForDocx(block.rows, numCols);
 
-        if (block.headers.length > 0) {
-          rows.push(
-            new TableRow({
-              tableHeader: true,
-              children: block.headers.map((cellText, colIdx) => {
-                const conf = block.columnsConfig?.[colIdx];
-                return new TableCell({
-                  width: { size: conf?.widthPercent || colWidthPercent, type: WidthType.PERCENTAGE },
-                  borders: { top: tableBorder, bottom: tableBorder, left: tableBorder, right: tableBorder },
-                  children: [
-                    new Paragraph({
-                      style: 'STOTableText',
-                      alignment: AlignmentType.CENTER,
-                      spacing: { before: 60, after: 60, line: 240 },
-                      indent: { firstLine: 0 },
-                      children: [
-                        new TextRun({
-                          text: normalizeDashes(cellText || '-'),
-                          font: settings.fontFamily,
-                          size: tableFontSize,
-                          bold: true,
-                        }),
-                      ],
-                    }),
-                  ],
-                });
-              }),
+        rowChunks.forEach((chunkRows, chunkIdx) => {
+          const isContinuation = chunkIdx > 0;
+          // STO 6.2.4: left-aligned without paragraph indent ("Таблица N – ..." or "Продолжение таблицы N")
+          mainChildren.push(
+            new Paragraph({
+              style: 'STOTableCaption',
+              alignment: AlignmentType.LEFT,
+              spacing: { before: isContinuation ? 0 : 200, after: 100, line: lineSpacing },
+              indent: { firstLine: 0 },
+              keepNext: true,
+              pageBreakBefore: isContinuation,
+              children: [
+                new TextRun({
+                  text: normalizeDashes(
+                    formatTableCaption(
+                      isContinuation ? { ...block, isContinuation: true } : block
+                    )
+                  ),
+                  font: settings.fontFamily,
+                  size: baseFontSizeHalfPoints,
+                }),
+              ],
             })
           );
-        }
 
-        block.rows.forEach((row) => {
-          rows.push(
-            new TableRow({
-              children: row.map((cellText, colIdx) => {
-                const conf = block.columnsConfig?.[colIdx];
-                return new TableCell({
-                  width: { size: conf?.widthPercent || colWidthPercent, type: WidthType.PERCENTAGE },
-                  borders: { top: tableBorder, bottom: tableBorder, left: tableBorder, right: tableBorder },
-                  children: [
-                    new Paragraph({
-                      style: 'STOTableText',
-                      alignment:
-                        conf?.align === 'center'
-                          ? AlignmentType.CENTER
-                          : conf?.align === 'right'
-                          ? AlignmentType.RIGHT
-                          : AlignmentType.LEFT,
-                      spacing: { before: 40, after: 40, line: 240 },
-                      indent: { firstLine: 0 },
-                      children: [
-                        new TextRun({
-                          text: normalizeDashes(cellText || '-'),
-                          font: settings.fontFamily,
-                          size: tableFontSize,
-                        }),
-                      ],
-                    }),
-                  ],
-                });
-              }),
-            })
-          );
+          const rows: TableRow[] = [];
+
+          if (block.headers.length > 0) {
+            rows.push(
+              new TableRow({
+                tableHeader: true,
+                cantSplit: true,
+                children: block.headers.map((cellText, colIdx) => {
+                  const conf = block.columnsConfig?.[colIdx];
+                  return new TableCell({
+                    width: { size: conf?.widthPercent || colWidthPercent, type: WidthType.PERCENTAGE },
+                    borders: { top: tableBorder, bottom: tableBorder, left: tableBorder, right: tableBorder },
+                    children: [
+                      new Paragraph({
+                        style: 'STOTableText',
+                        alignment: AlignmentType.CENTER,
+                        spacing: { before: 60, after: 60, line: 240 },
+                        indent: { firstLine: 0 },
+                        children: [
+                          new TextRun({
+                            text: normalizeDashes(cellText || '-'),
+                            font: settings.fontFamily,
+                            size: tableFontSize,
+                            bold: true,
+                          }),
+                        ],
+                      }),
+                    ],
+                  });
+                }),
+              })
+            );
+          }
+
+          chunkRows.forEach((row) => {
+            rows.push(
+              new TableRow({
+                cantSplit: true,
+                children: row.map((cellText, colIdx) => {
+                  const conf = block.columnsConfig?.[colIdx];
+                  return new TableCell({
+                    width: { size: conf?.widthPercent || colWidthPercent, type: WidthType.PERCENTAGE },
+                    borders: { top: tableBorder, bottom: tableBorder, left: tableBorder, right: tableBorder },
+                    children: [
+                      new Paragraph({
+                        style: 'STOTableText',
+                        alignment:
+                          conf?.align === 'center'
+                            ? AlignmentType.CENTER
+                            : conf?.align === 'right'
+                            ? AlignmentType.RIGHT
+                            : AlignmentType.LEFT,
+                        spacing: { before: 40, after: 40, line: 240 },
+                        indent: { firstLine: 0 },
+                        children: [
+                          new TextRun({
+                            text: normalizeDashes(cellText || '-'),
+                            font: settings.fontFamily,
+                            size: tableFontSize,
+                          }),
+                        ],
+                      }),
+                    ],
+                  });
+                }),
+              })
+            );
+          });
+
+          mainChildren.push(new Table({ rows, width: { size: 100, type: WidthType.PERCENTAGE } }));
         });
-
-        mainChildren.push(new Table({ rows, width: { size: 100, type: WidthType.PERCENTAGE } }));
         break;
       }
 
@@ -1255,6 +1295,22 @@ export async function generateDocxDocument(
           paragraph: {
             alignment: AlignmentType.CENTER,
             spacing: { before: 180, after: 180, line: lineSpacing },
+            indent: { firstLine: 0 },
+          },
+          run: {
+            font: settings.fontFamily,
+            size: baseFontSizeHalfPoints,
+            color: '000000',
+          },
+        },
+        {
+          id: 'STOFormulaExplanation',
+          name: 'STO Formula Explanation',
+          basedOn: 'Normal',
+          next: 'Normal',
+          paragraph: {
+            alignment: AlignmentType.JUSTIFIED,
+            spacing: { after: 0, line: lineSpacing },
             indent: { firstLine: 0 },
           },
           run: {

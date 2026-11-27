@@ -23,6 +23,7 @@ import {
   foldBase64Images,
   unfoldBase64Images,
 } from '../core/base64Folding';
+import { insertAtSelection, toggleInlineFormatting } from '../core/editorFormatting';
 
 interface EditorPaneProps {
   value: string;
@@ -78,30 +79,49 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
 
   const lines = folded.displayText.split('\n');
   const lineCount = lines.length;
+  const selectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
+  const scrollPosRef = useRef<{ top: number; left: number }>({ top: 0, left: 0 });
+
+  const syncSelectionFromTextarea = (ta: HTMLTextAreaElement) => {
+    const start = ta.selectionStart ?? 0;
+    const end = ta.selectionEnd ?? start;
+    selectionRef.current = { start, end };
+    return { start, end };
+  };
 
   const updateCursorPosition = () => {
-    if (!textareaRef.current) return;
-    const pos = textareaRef.current.selectionStart;
-    const currentVal = textareaRef.current.value;
+    const ta = textareaRef.current;
+    if (!ta) return;
+    const { start } = syncSelectionFromTextarea(ta);
+    const currentVal = ta.value;
     const currentLines = currentVal.split('\n');
-    const textBefore = currentVal.substring(0, pos);
+    const textBefore = currentVal.substring(0, start);
     const lineIndex = textBefore.split('\n').length;
     setCursorLine(lineIndex);
     setCurrentLineText(currentLines[lineIndex - 1] || '');
   };
 
   const handleScroll = () => {
-    if (textareaRef.current && lineNumbersRef.current) {
-      lineNumbersRef.current.scrollTop = textareaRef.current.scrollTop;
+    const ta = textareaRef.current;
+    if (!ta) return;
+    scrollPosRef.current = { top: ta.scrollTop, left: ta.scrollLeft };
+    if (lineNumbersRef.current) {
+      lineNumbersRef.current.scrollTop = ta.scrollTop;
     }
   };
 
   const applyHistory = (action: () => boolean) => {
+    const ta = textareaRef.current;
+    const savedScrollTop = ta ? ta.scrollTop : scrollPosRef.current.top;
     if (!action()) return;
-    setTimeout(() => {
-      textareaRef.current?.focus();
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      el.scrollTop = savedScrollTop;
+      if (lineNumbersRef.current) lineNumbersRef.current.scrollTop = savedScrollTop;
       updateCursorPosition();
-    }, 0);
+    });
   };
 
   // Ctrl/Cmd+Z -> undo; Ctrl/Cmd+Y and Ctrl/Cmd+Shift+Z -> redo.
@@ -117,32 +137,63 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     const handled = isZ && !e.shiftKey ? onUndo() : onRedo();
     if (handled) {
       e.preventDefault();
-      setTimeout(updateCursorPosition, 0);
+      requestAnimationFrame(updateCursorPosition);
     }
   };
 
-  const insertTextAtCursor = (prefix: string, suffix = '', defaultText = '') => {
+  const applyEditorEdit = (
+    compute: (
+      currentVal: string,
+      start: number,
+      end: number
+    ) => { value: string; selectionStart: number; selectionEnd: number }
+  ) => {
     const textarea = textareaRef.current;
     if (!textarea) return;
 
     const currentVal = textarea.value;
-    const start = textarea.selectionStart;
-    const end = textarea.selectionEnd;
-    const selectedText = currentVal.substring(start, end) || defaultText;
+    const isFocused = document.activeElement === textarea;
+    const rawStart = isFocused ? textarea.selectionStart : selectionRef.current.start;
+    const rawEnd = isFocused ? textarea.selectionEnd : selectionRef.current.end;
+    const start = Math.max(0, Math.min(rawStart ?? 0, currentVal.length));
+    const end = Math.max(start, Math.min(rawEnd ?? start, currentVal.length));
+    const savedScrollTop = textarea.scrollTop;
+    const savedScrollLeft = textarea.scrollLeft;
 
-    const replacement = prefix + selectedText + suffix;
-    const nextDisplay =
-      currentVal.substring(0, start) + replacement + currentVal.substring(end);
-    const newValue = unfoldBase64Images(nextDisplay, foldedRef.current.tokenMap);
+    const edited = compute(currentVal, start, end);
+    const newValue = unfoldBase64Images(edited.value, foldedRef.current.tokenMap);
+    selectionRef.current = { start: edited.selectionStart, end: edited.selectionEnd };
     // Toolbar/modal insertion is an atomic action: it must be its own undo step.
     onChangeRef.current(newValue, { coalesce: false });
 
-    setTimeout(() => {
-      textarea.focus();
-      const newCursor = start + prefix.length + selectedText.length;
-      textarea.setSelectionRange(newCursor, newCursor);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(edited.selectionStart, edited.selectionEnd);
+      el.scrollTop = savedScrollTop;
+      el.scrollLeft = savedScrollLeft;
+      if (lineNumbersRef.current) {
+        lineNumbersRef.current.scrollTop = savedScrollTop;
+      }
       updateCursorPosition();
-    }, 10);
+    });
+  };
+
+  const insertTextAtCursor = (prefix: string, suffix = '', defaultText = '') => {
+    applyEditorEdit((currentVal, start, end) =>
+      insertAtSelection(currentVal, start, end, prefix, suffix, defaultText)
+    );
+  };
+
+  const applyInlineToggle = (marker: '**' | '*', defaultText: string) => {
+    applyEditorEdit((currentVal, start, end) =>
+      toggleInlineFormatting(currentVal, start, end, marker, defaultText)
+    );
+  };
+
+  const preventToolbarFocusLoss = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.preventDefault();
   };
 
   useEffect(() => {
@@ -199,6 +250,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
             type="button"
             title="Отменить (Ctrl+Z)"
             aria-label="Отменить (Ctrl+Z)"
+            onMouseDown={preventToolbarFocusLoss}
             onClick={() => applyHistory(onUndo)}
             disabled={!canUndo}
             className="p-1.5 rounded-lg transition-colors text-muted hover:text-ink hover:bg-subtle disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-muted"
@@ -209,6 +261,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
             type="button"
             title="Повторить (Ctrl+Y)"
             aria-label="Повторить (Ctrl+Y)"
+            onMouseDown={preventToolbarFocusLoss}
             onClick={() => applyHistory(onRedo)}
             disabled={!canRedo}
             className="p-1.5 rounded-lg transition-colors text-muted hover:text-ink hover:bg-subtle disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-muted"
@@ -222,8 +275,9 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            title="Раздел (# 1 НАЗВАНИЕ)"
-            onClick={() => insertTextAtCursor('\n# 1 ', '\n', 'НАЗВАНИЕ РАЗДЕЛА')}
+            title="Раздел (# Название — нумерация автоматическая)"
+            onMouseDown={preventToolbarFocusLoss}
+            onClick={() => insertTextAtCursor('\n# ', '\n', 'Название раздела')}
             className="px-2 py-1 text-ink hover:bg-subtle rounded-lg transition-colors flex items-center gap-1 text-xs font-semibold"
           >
             <Heading1 className="w-3.5 h-3.5 text-brand-600" />
@@ -231,8 +285,9 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           </button>
           <button
             type="button"
-            title="Подраздел (## 1.1 Название)"
-            onClick={() => insertTextAtCursor('\n## 1.1 ', '\n', 'Название подраздела')}
+            title="Подраздел (## Название — нумерация автоматическая)"
+            onMouseDown={preventToolbarFocusLoss}
+            onClick={() => insertTextAtCursor('\n## ', '\n', 'Название подраздела')}
             className="px-2 py-1 text-ink hover:bg-subtle rounded-lg transition-colors flex items-center gap-1 text-xs font-semibold"
           >
             <Heading2 className="w-3.5 h-3.5 text-brand-600" />
@@ -240,8 +295,9 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           </button>
           <button
             type="button"
-            title="Пункт (### 1.1.1 Название)"
-            onClick={() => insertTextAtCursor('\n### 1.1.1 ', '\n', 'Название пункта')}
+            title="Пункт (### Название — нумерация автоматическая)"
+            onMouseDown={preventToolbarFocusLoss}
+            onClick={() => insertTextAtCursor('\n### ', '\n', 'Название пункта')}
             className="p-1.5 text-ink hover:bg-subtle rounded-lg transition-colors"
           >
             <Heading3 className="w-3.5 h-3.5 text-brand-600" />
@@ -253,6 +309,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
+            onMouseDown={preventToolbarFocusLoss}
             onClick={() => insertTextAtCursor('\n# ВВЕДЕНИЕ\n\n')}
             className="px-2 py-1 text-[11px] font-semibold text-muted hover:text-ink hover:bg-subtle rounded-lg transition-colors"
           >
@@ -260,6 +317,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           </button>
           <button
             type="button"
+            onMouseDown={preventToolbarFocusLoss}
             onClick={() => insertTextAtCursor('\n# ЗАКЛЮЧЕНИЕ\n\n')}
             className="px-2 py-1 text-[11px] font-semibold text-muted hover:text-ink hover:bg-subtle rounded-lg transition-colors"
           >
@@ -268,6 +326,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           <button
             type="button"
             title="Динамическое содержание (:::toc)"
+            onMouseDown={preventToolbarFocusLoss}
             onClick={() => insertTextAtCursor('\n:::toc\n')}
             className="px-2 py-1 text-[11px] font-semibold text-brand-700 dark:text-brand-300 hover:bg-brand-50 dark:hover:bg-brand-950/60 rounded-lg transition-colors flex items-center gap-1"
           >
@@ -282,7 +341,8 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           <button
             type="button"
             title="Жирный (**текст**)"
-            onClick={() => insertTextAtCursor('**', '**', 'жирный текст')}
+            onMouseDown={preventToolbarFocusLoss}
+            onClick={() => applyInlineToggle('**', 'жирный текст')}
             className="p-1.5 text-muted hover:text-ink hover:bg-subtle rounded-lg transition-colors"
           >
             <Bold className="w-3.5 h-3.5" />
@@ -290,7 +350,8 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           <button
             type="button"
             title="Курсив (*текст*)"
-            onClick={() => insertTextAtCursor('*', '*', 'курсив')}
+            onMouseDown={preventToolbarFocusLoss}
+            onClick={() => applyInlineToggle('*', 'курсив')}
             className="p-1.5 text-muted hover:text-ink hover:bg-subtle rounded-lg transition-colors"
           >
             <Italic className="w-3.5 h-3.5" />
@@ -298,6 +359,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           <button
             type="button"
             title="Перечисление с дефисом по СТО"
+            onMouseDown={preventToolbarFocusLoss}
             onClick={() => insertTextAtCursor('\n- ', ';\n- второй элемент.')}
             className="p-1.5 text-muted hover:text-ink hover:bg-subtle rounded-lg transition-colors"
           >
@@ -306,6 +368,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           <button
             type="button"
             title="Буквенное перечисление по СТО (а) б))"
+            onMouseDown={preventToolbarFocusLoss}
             onClick={() => insertTextAtCursor('\nа) ', ';\nб) второй элемент.')}
             className="p-1.5 text-muted hover:text-ink hover:bg-subtle rounded-lg transition-colors"
           >
@@ -318,6 +381,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
+            onMouseDown={preventToolbarFocusLoss}
             onClick={onOpenTableModal}
             className="px-2 py-1 text-xs font-semibold text-ink hover:bg-subtle rounded-lg transition-colors flex items-center gap-1 border border-line bg-surface"
           >
@@ -326,6 +390,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           </button>
           <button
             type="button"
+            onMouseDown={preventToolbarFocusLoss}
             onClick={onOpenImageModal}
             className="px-2 py-1 text-xs font-semibold text-ink hover:bg-subtle rounded-lg transition-colors flex items-center gap-1 border border-line bg-surface"
           >
@@ -334,6 +399,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           </button>
           <button
             type="button"
+            onMouseDown={preventToolbarFocusLoss}
             onClick={onOpenMathModal}
             className="px-2 py-1 text-xs font-semibold text-ink hover:bg-subtle rounded-lg transition-colors flex items-center gap-1 border border-line bg-surface"
           >
@@ -342,6 +408,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           </button>
           <button
             type="button"
+            onMouseDown={preventToolbarFocusLoss}
             onClick={onOpenBibModal}
             className="px-2 py-1 text-xs font-semibold text-ink hover:bg-subtle rounded-lg transition-colors flex items-center gap-1 border border-line bg-surface"
           >
@@ -351,6 +418,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           {rawBase64Count > 0 && (
             <button
               type="button"
+              onMouseDown={preventToolbarFocusLoss}
               onClick={() => setFoldBase64((prev) => !prev)}
               title={
                 foldBase64
@@ -400,8 +468,12 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
             onChange(restored, { coalesce: true });
             updateCursorPosition();
           }}
+          onSelect={() => {
+            if (textareaRef.current) syncSelectionFromTextarea(textareaRef.current);
+          }}
           onKeyDown={handleHistoryKeyDown}
           onKeyUp={updateCursorPosition}
+          onMouseUp={updateCursorPosition}
           onClick={updateCursorPosition}
           onScroll={handleScroll}
           onDrop={handleDrop}

@@ -77,6 +77,24 @@ export function normalizeDashes(text: string): string {
 }
 
 /**
+ * Formats a formula explanation paragraph ("где ...") per STO:
+ * - starts lowercase ("где ") without a following colon or comma;
+ * - converts dashes outside math spans to en-dash ("–").
+ */
+export function formatFormulaExplanation(text: string): string {
+  if (!text) return text;
+  const normalizedLead = text.trim().replace(/^где\s*[:,]?\s+/i, 'где ');
+  const normalized = normalizeDashes(normalizedLead);
+  const parts = normalized.split(DASH_SEGMENT_RE);
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part;
+      return part.replace(/([ \t])-(?=[ \t])/g, `$1${EN_DASH}`);
+    })
+    .join('');
+}
+
+/**
  * Returns true when a heading must be omitted from the generated TOC
  * per STO SGAU / Samara University 2023 guidelines (РЕФЕРАТ, АННОТАЦИЯ, СОДЕРЖАНИЕ).
  */

@@ -6,8 +6,11 @@ import { TableBlock } from '../types/document';
  * only `Таблица N` is rendered (no duplicated default placeholder).
  */
 export function formatTableCaption(
-  block: Pick<TableBlock, 'tableNumber' | 'title' | 'titleExplicit'>
+  block: Pick<TableBlock, 'tableNumber' | 'title' | 'titleExplicit' | 'isContinuation'>
 ): string {
+  if (block.isContinuation) {
+    return `Продолжение таблицы ${block.tableNumber}`;
+  }
   const title = (block.title || '').trim();
   return block.titleExplicit && title
     ? `Таблица ${block.tableNumber} – ${title}`

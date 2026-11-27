@@ -255,13 +255,77 @@ describe('paginateBlocks', () => {
     expect(pages.length).toBeGreaterThan(1);
   });
 
-  it('не отрывает заголовок от первого длинного абзаца', () => {
+  it('не отрывает заголовок от первого длинного абзаца и переносит хвост', () => {
     const longParagraph =
       'Достаточно длинный текст для проверки пагинации. '.repeat(60).trim();
     const parsed = parseMarkdownToDocument(`# РАЗДЕЛ\n\n${longParagraph}`);
     const { pages } = paginateBlocks(parsed.blocks, false);
 
-    expect(pages).toHaveLength(1);
+    expect(pages.length).toBeGreaterThanOrEqual(2);
     expect(pages[0].map((b) => b.type)).toEqual(['heading', 'paragraph']);
+    expect(pages[1][0]?.type).toBe('paragraph');
+    if (pages[1][0]?.type === 'paragraph') {
+      expect(pages[1][0].isContinuation).toBe(true);
+    }
+  });
+
+  it('пересчитывает сквозную нумерацию при вставке # / ## без цифр', () => {
+    const markdown = [
+      '# Вводный раздел',
+      '## Подраздел альфа',
+      '# Следующий раздел',
+      '## Подраздел бета',
+    ].join('\n');
+    const parsed = parseMarkdownToDocument(markdown);
+    expect(parsed.headings.map((h) => `${h.number} ${h.text}`)).toEqual([
+      '1 Вводный раздел',
+      '1.1 Подраздел альфа',
+      '2 Следующий раздел',
+      '2.1 Подраздел бета',
+    ]);
+  });
+
+  it('помечает пояснение "где ..." после формулы без абзацного отступа и чистит знаки', () => {
+    const markdown = ['$$y = k x + b$$', '', 'Где: $k$ - наклон прямой; $b$ — сдвиг.'].join('\n');
+    const parsed = parseMarkdownToDocument(markdown);
+    const para = parsed.blocks.find((b) => b.type === 'paragraph');
+    expect(para?.type).toBe('paragraph');
+    if (para?.type === 'paragraph') {
+      expect(para.isFormulaExplanation).toBe(true);
+      expect(para.text).toBe('где $k$ \u2013 наклон прямой; $b$ \u2013 сдвиг.');
+    }
+  });
+
+  it('не разрывает $...$ и **...** при переносе длинного абзаца между страницами', () => {
+    const partA = 'Слова для заполнения первой страницы документа без потери смысла. '.repeat(35);
+    const tailAnchor = 'важный фрагмент **неразрывное выделение** и формула $a + b = c$ в конце ';
+    const partB = 'Продолжение абзаца после разрыва страницы А4 для проверки целостности. '.repeat(20);
+    const parsed = parseMarkdownToDocument(`# РАЗДЕЛ\n\n${partA}${tailAnchor}${partB}`);
+    const { pages } = paginateBlocks(parsed.blocks, false);
+
+    expect(pages.length).toBeGreaterThanOrEqual(2);
+    const joined = pages
+      .flat()
+      .filter((b) => b.type === 'paragraph')
+      .map((b) => (b.type === 'paragraph' ? b.text : ''))
+      .join(' ');
+    expect(joined).toContain('**неразрывное выделение**');
+    expect(joined).toContain('$a + b = c$');
+  });
+
+  it('разбивает длинную таблицу (30 строк) с "Продолжение таблицы"', () => {
+    const rows = Array.from({ length: 30 }, (_, idx) => `${idx + 1}, Значение ${idx + 1}`).join(
+      '\n'
+    );
+    const markdown = [':::table [title="Длинная таблица"]', '№, Данные', rows, ':::'].join('\n');
+    const parsed = parseMarkdownToDocument(markdown);
+    const { pages } = paginateBlocks(parsed.blocks, false);
+
+    expect(pages.length).toBeGreaterThan(1);
+    const tableBlocks = pages.flat().filter((b) => b.type === 'table');
+    expect(tableBlocks.length).toBeGreaterThan(1);
+    if (tableBlocks[1]?.type === 'table') {
+      expect(tableBlocks[1].isContinuation).toBe(true);
+    }
   });
 });

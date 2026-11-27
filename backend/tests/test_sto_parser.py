@@ -193,6 +193,48 @@ class DuplicateStructuralHeadingTests(unittest.TestCase):
         self.assertIn("heading_already_rendered", bibliography)
         self.assertTrue(bibliography["heading_already_rendered"])
 
+    def test_tsv_delimiter_with_commas_inside_cells(self) -> None:
+        markdown = (
+            ":::table [title=\"TSV\"]\n"
+            "Показатель\tЗначение\tАвтор\n"
+            "Коэффициент\t1,25\tИванов, И. И.\n"
+            ":::"
+        )
+        table = parse_markdown_to_sto(markdown).blocks[0]
+        self.assertEqual(table["headers"], ["Показатель", "Значение", "Автор"])
+        self.assertEqual(table["rows"], [["Коэффициент", "1,25", "Иванов, И. И."]])
+
+    def test_person_name_vkr_title_model_and_formula_explanation(self) -> None:
+        from app.services.sto_parser import build_title_render_model, format_person_name
+
+        self.assertEqual(format_person_name("Иванов Иван Иванович"), "И. И. Иванов")
+        self.assertEqual(format_person_name("И.И.Иванов"), "И. И. Иванов")
+        self.assertEqual(format_person_name("Силантьев Андрей Вячеславович", "surname-first"), "Силантьев А. В.")
+
+        model = build_title_render_model(
+            {
+                "workType": "ВЫПУСКНАЯ КВАЛИФИКАЦИОННАЯ РАБОТА",
+                "topic": "«Разработка системы»",
+                "faculty": "",
+                "direction": "09.03.01 Информатика",
+                "educationLevel": "Бакалавриат",
+                "studentName": "Иванов Иван Иванович",
+                "supervisorName": "Силантьев Андрей Вячеславович",
+            }
+        )
+        self.assertEqual(model["topic_text"], "Разработка системы")
+        self.assertFalse(model["faculty"])
+        self.assertEqual(model["subtitle_lines"][0], "по программе бакалавриата 09.03.01 Информатика")
+        self.assertIn("Обучающийся", model["sig_rows"][0][0])
+        self.assertEqual(model["sig_rows"][0][1], "И. И. Иванов")
+        self.assertIn("Научный руководитель ВКР", model["sig_rows"][1][0])
+        self.assertEqual(model["sig_rows"][1][1], "А. В. Силантьев")
+
+        doc = parse_markdown_to_sto("$$E = m c^2$$\n\nГде: $E$ - энергия.\n")
+        para = next(b for b in doc.blocks if b["type"] == "paragraph")
+        self.assertTrue(para.get("is_formula_explanation"))
+        self.assertEqual(para["text"], "где $E$ \u2013 энергия.")
+
 
 if __name__ == "__main__":
     unittest.main()

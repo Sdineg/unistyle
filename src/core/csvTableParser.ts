@@ -7,16 +7,26 @@ export interface ParsedTableConfig {
   csvContent: string;
 }
 
-export type CsvDelimiter = ',' | ';';
+export type CsvDelimiter = ',' | ';' | '\t';
+
+export function normalizeCsvDelimiterAttr(raw?: string): CsvDelimiter | undefined {
+  const val = (raw || '').trim().toLowerCase();
+  if (!val) return undefined;
+  if (val === 'tab' || val === '\\t' || val === 'tsv' || val === '\t') return '\t';
+  if (val === ';' || val === 'semicolon') return ';';
+  if (val === ',' || val === 'comma') return ',';
+  return undefined;
+}
 
 /**
- * Detects the table delimiter from the first non-empty logical line, ignoring
- * delimiters that appear inside quoted fields. Defaults to comma.
+ * Detects the table delimiter (tab, semicolon, or comma) from the first non-empty
+ * logical line, ignoring delimiters inside quoted fields. Defaults to comma.
  */
 export function detectCsvDelimiter(text: string, fallback: CsvDelimiter = ','): CsvDelimiter {
   let inQuotes = false;
   let commaCount = 0;
   let semicolonCount = 0;
+  let tabCount = 0;
 
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
@@ -31,13 +41,15 @@ export function detectCsvDelimiter(text: string, fallback: CsvDelimiter = ','): 
     if (inQuotes) continue;
 
     if (ch === '\n') {
-      if (commaCount > 0 || semicolonCount > 0) break;
+      if (tabCount > 0 || commaCount > 0 || semicolonCount > 0) break;
       continue;
     }
-    if (ch === ',') commaCount++;
+    if (ch === '\t') tabCount++;
+    else if (ch === ',') commaCount++;
     else if (ch === ';') semicolonCount++;
   }
 
+  if (tabCount > 0 && tabCount >= semicolonCount && tabCount >= commaCount) return '\t';
   if (semicolonCount > commaCount) return ';';
   if (commaCount > semicolonCount) return ',';
   return fallback;
@@ -74,7 +86,7 @@ export function advanceQuoteState(
       continue;
     }
 
-    if (atFieldStart && (ch === ' ' || ch === '\t')) continue;
+    if (atFieldStart && (ch === ' ' || (ch === '\t' && delimiter !== '\t'))) continue;
 
     if (ch === '"' && atFieldStart) {
       open = true;
@@ -82,7 +94,7 @@ export function advanceQuoteState(
       continue;
     }
 
-    if (delimiter ? ch === delimiter : (ch === ',' || ch === ';')) {
+    if (delimiter ? ch === delimiter : (ch === ',' || ch === ';' || ch === '\t')) {
       atFieldStart = true;
       continue;
     }
@@ -128,7 +140,7 @@ function parseCsvRecords(text: string, delimiter: CsvDelimiter): string[][] {
       continue;
     }
 
-    if (atFieldStart && (ch === ' ' || ch === '\t')) {
+    if (atFieldStart && (ch === ' ' || (ch === '\t' && delimiter !== '\t'))) {
       continue;
     }
 
@@ -201,11 +213,13 @@ export function parseTableAttributes(attrString: string): {
   title: string;
   fontSizePt: number;
   columnsConfig: TableColumnConfig[];
+  delimiter?: CsvDelimiter;
 } {
   const result: {
     title: string;
     fontSizePt: number;
     columnsConfig: TableColumnConfig[];
+    delimiter?: CsvDelimiter;
   } = {
     title: '',
     fontSizePt: 12, // Standard GOST allows 10-12pt for tables to fit better
@@ -218,6 +232,11 @@ export function parseTableAttributes(attrString: string): {
   const titleMatch = attrString.match(/title=["']([^"']+)["']/i);
   if (titleMatch) {
     result.title = titleMatch[1];
+  }
+
+  const delimMatch = attrString.match(/delimiter=["']([^"']+)["']/i);
+  if (delimMatch) {
+    result.delimiter = normalizeCsvDelimiterAttr(delimMatch[1]);
   }
 
   // Extract font size
@@ -292,6 +311,7 @@ export function parseCsvTable(
     csvLines.length > 0 &&
     !csvLines[0].includes(',') &&
     !csvLines[0].includes(';') &&
+    !csvLines[0].includes('\t') &&
     (csvLines[0].trim().startsWith('#') || csvLines[0].trim().startsWith('//'))
   ) {
     explicitTitle = csvLines[0].trim().replace(/^#+\s*|^\/\/\s*/, '').trim();
@@ -299,7 +319,7 @@ export function parseCsvTable(
   }
 
   const finalTitle = attrs.title || explicitTitle || `Таблица данных ${tableNumber}`;
-  const delimiter = detectCsvDelimiter(csvText);
+  const delimiter = attrs.delimiter || detectCsvDelimiter(csvText);
 
   // Parse CSV rows (supports ';', quoted delimiters and multi-line quoted cells)
   const rawRows: string[][] = parseCsvText(csvText, delimiter)

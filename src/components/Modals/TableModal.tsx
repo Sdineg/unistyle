@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Modal } from '../UI/Modal';
-import { parseCsvText } from '../../core/csvTableParser';
-import { Sparkles, Check } from 'lucide-react';
+import { CsvDelimiter, detectCsvDelimiter, parseCsvText } from '../../core/csvTableParser';
+import { Sparkles, Check, AlertTriangle } from 'lucide-react';
 
 interface TableModalProps {
   isOpen: boolean;
@@ -12,6 +12,7 @@ interface TableModalProps {
 export const TableModal: React.FC<TableModalProps> = ({ isOpen, onClose, onInsert }) => {
   const [title, setTitle] = useState('Сравнительные показатели эффективности');
   const [fontSize, setFontSize] = useState<number>(12);
+  const [delimiterMode, setDelimiterMode] = useState<'auto' | CsvDelimiter>('auto');
   const [csvRaw, setCsvRaw] = useState(
     'Параметр, Метод А, Метод Б, Эффект (%)\n' +
       'Время выполнения (мс), 145, 82, +43.4\n' +
@@ -20,9 +21,14 @@ export const TableModal: React.FC<TableModalProps> = ({ isOpen, onClose, onInser
   );
   const [colWidths, setColWidths] = useState<string>('35%, 20%, 20%, 25%');
 
-  const rows: string[][] = parseCsvText(csvRaw);
+  const effectiveDelimiter: CsvDelimiter =
+    delimiterMode === 'auto' ? detectCsvDelimiter(csvRaw) : delimiterMode;
+  const rows: string[][] = parseCsvText(csvRaw, effectiveDelimiter);
   const headers = rows[0] || [];
   const bodyRows = rows.slice(1);
+  const mismatchedRowIndices = bodyRows
+    .map((r, idx) => (r.length !== headers.length ? idx + 2 : -1))
+    .filter((n) => n > 0);
 
   const handleInsert = () => {
     const cleanTitle = title.trim().replace(/\.+$/, '');
@@ -30,6 +36,11 @@ export const TableModal: React.FC<TableModalProps> = ({ isOpen, onClose, onInser
     if (cleanTitle) attrParts.push(`title="${cleanTitle}"`);
     if (colWidths.trim()) attrParts.push(`widths="${colWidths.trim()}"`);
     if (fontSize) attrParts.push(`size="${fontSize}"`);
+    if (effectiveDelimiter === '\t') {
+      attrParts.push('delimiter="tab"');
+    } else if (delimiterMode !== 'auto') {
+      attrParts.push(`delimiter="${delimiterMode}"`);
+    }
 
     const attrString = attrParts.length > 0 ? ` [${attrParts.join(', ')}]` : '';
     onInsert(`\n:::table${attrString}\n${csvRaw.trim()}\n:::\n`);
@@ -107,21 +118,60 @@ export const TableModal: React.FC<TableModalProps> = ({ isOpen, onClose, onInser
         </div>
 
         <div>
-          <label className="block text-xs font-semibold text-ink mb-1">
-            Данные CSV (первая строка — заголовки граф; пустые ячейки автоматически заменятся на «-»):
-          </label>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+            <label className="text-xs font-semibold text-ink">
+              Данные CSV / TSV (первая строка — заголовки граф; пустые ячейки — «-»):
+            </label>
+            <div className="flex items-center gap-1 text-[11px]">
+              <span className="text-muted mr-1">Разделитель:</span>
+              {(
+                [
+                  { id: 'auto', label: `Авто (${effectiveDelimiter === '\t' ? 'Tab' : effectiveDelimiter})` },
+                  { id: ',', label: 'Запятая (,)' },
+                  { id: ';', label: 'Точка с зпт (;)' },
+                  { id: '\t', label: 'Табуляция (TSV)' },
+                ] as { id: 'auto' | CsvDelimiter; label: string }[]
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setDelimiterMode(opt.id)}
+                  className={`px-2 py-0.5 rounded-md border font-semibold transition-colors ${
+                    delimiterMode === opt.id
+                      ? 'bg-brand-600 text-white border-brand-600'
+                      : 'bg-canvas text-ink border-line hover:bg-subtle'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
           <textarea
             value={csvRaw}
             onChange={(e) => setCsvRaw(e.target.value)}
             rows={5}
+            placeholder="Если внутри ячейки есть запятая, выберите разделитель «Точка с зпт (;)» / «Табуляция (TSV)» (вставка из Excel) или заключите ячейку в кавычки &quot;...&quot;"
             className="w-full px-3.5 py-2 bg-canvas border border-line rounded-xl font-mono text-xs text-ink focus:outline-none focus:ring-2 focus:ring-brand-500/30"
           />
+          <p className="text-[11px] text-muted mt-1">
+            Подсказка: если в ячейках есть запятые — выберите «Точка с зпт (;)», «Табуляция (TSV)» из Excel или заключите текст в кавычки <code>&quot;...&quot;</code>.
+          </p>
         </div>
+
+        {mismatchedRowIndices.length > 0 && (
+          <div className="p-2.5 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-xl text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              В строках {mismatchedRowIndices.join(', ')} число столбцов отличается от шапки ({headers.length}). Проверьте разделитель или кавычки.
+            </span>
+          </div>
+        )}
 
         {headers.length > 0 && (
           <div className="border border-line rounded-xl overflow-hidden bg-surface">
             <div className="px-3 py-1.5 bg-canvas border-b border-line text-[11px] font-semibold text-muted">
-              Предпросмотр таблицы ({fontSize} pt)
+              Предпросмотр таблицы ({fontSize} pt, столбцов: {headers.length})
             </div>
             <div className="p-3 overflow-x-auto bg-white text-black">
               <table className="w-full border-collapse border border-black font-gost text-black" style={{ fontSize: `${fontSize}pt` }}>
@@ -135,15 +185,18 @@ export const TableModal: React.FC<TableModalProps> = ({ isOpen, onClose, onInser
                   </tr>
                 </thead>
                 <tbody>
-                  {bodyRows.map((row, rIdx) => (
-                    <tr key={rIdx}>
-                      {row.map((cell, cIdx) => (
-                        <td key={cIdx} className="border border-black px-2 py-1">
-                          {cell || '-'}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
+                  {bodyRows.map((row, rIdx) => {
+                    const isMismatch = row.length !== headers.length;
+                    return (
+                      <tr key={rIdx} className={isMismatch ? 'bg-amber-100' : undefined}>
+                        {row.map((cell, cIdx) => (
+                          <td key={cIdx} className="border border-black px-2 py-1">
+                            {cell || '-'}
+                          </td>
+                        ))}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

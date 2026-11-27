@@ -2,9 +2,16 @@ import React, { useState, useEffect } from 'react';
 import katex from 'katex';
 import { paginateBlocks, ParseResult } from '../core/parser';
 import { TitlePageConfig, DocumentSettings, ParsedBlock } from '../types/document';
+import { buildTitleRenderModel } from '../core/titlePageParser';
 import { formatStoBibRecord } from '../core/bibEngine';
 import { formatTableCaption } from '../core/tableCaption';
-import { formatTocTitle, isExcludedFromToc, normalizeDashes } from '../core/typography';
+import {
+  formatFormulaExplanation,
+  formatTocTitle,
+  isExcludedFromToc,
+  normalizeDashes,
+} from '../core/typography';
+import { sanitizeLatexInput } from '../core/latexToOmml';
 import { sanitizeHtml } from '../core/sanitizeHtml';
 import { apiFetchAssetBlobUrl } from '../api/client';
 import { ZoomIn, ZoomOut, Maximize2, Printer } from 'lucide-react';
@@ -26,14 +33,15 @@ const MathFormula: React.FC<{ latex: string; displayMode: boolean }> = ({ latex,
 
   useEffect(() => {
     if (!containerRef.current) return;
+    const cleanLatex = sanitizeLatexInput(latex);
     try {
-      katex.render(latex, containerRef.current, {
+      katex.render(cleanLatex, containerRef.current, {
         displayMode,
         throwOnError: false,
       });
     } catch {
       if (containerRef.current) {
-        containerRef.current.textContent = latex;
+        containerRef.current.textContent = cleanLatex;
       }
     }
   }, [latex, displayMode]);
@@ -155,6 +163,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   titleConfig,
 }) => {
   const [zoomLevel, setZoomLevel] = useState<number>(80);
+  const titleModel = buildTitleRenderModel(titleConfig);
   const paginated = paginateBlocks(parseResult.blocks, titleConfig.enabled);
   const headingPageMap = paginated.headingPages;
   const blockPageMap = new Map<string, number>();
@@ -233,24 +242,24 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   });
 
   return (
-    <div className="flex-1 flex flex-col h-full bg-desk overflow-hidden relative select-text">
+    <div className="flex-1 min-w-0 flex flex-col h-full bg-desk overflow-hidden relative select-text">
       {/* Top Preview Toolbar */}
-      <div className="no-print h-11 border-b border-line bg-surface/95 px-4 flex items-center justify-between shrink-0 z-20">
-        <div className="flex items-center gap-2 text-xs text-muted">
-          <span className="font-bold text-ink">Предпросмотр А4</span>
-          <span>•</span>
-          <span>{pages.length} стр.</span>
-          <span className="hidden sm:inline">•</span>
-          <span className="hidden sm:inline font-mono text-[11px]">
+      <div className="no-print h-11 border-b border-line bg-surface/95 px-3 sm:px-4 flex items-center justify-between gap-2 overflow-x-auto shrink-0 z-20">
+        <div className="min-w-0 flex items-center gap-2 text-xs text-muted overflow-hidden">
+          <span className="font-bold text-ink whitespace-nowrap shrink-0">Предпросмотр А4</span>
+          <span className="shrink-0">•</span>
+          <span className="whitespace-nowrap shrink-0">{pages.length} стр.</span>
+          <span className="hidden 2xl:inline shrink-0">•</span>
+          <span className="hidden 2xl:inline font-mono text-[11px] whitespace-nowrap truncate">
             Поля 30/15/20/20 мм • Номер снизу по центру
           </span>
-          <span className="hidden lg:inline">•</span>
-          <span className="hidden lg:inline text-[10px] text-muted/80">
+          <span className="hidden 2xl:inline shrink-0">•</span>
+          <span className="hidden 2xl:inline text-[10px] text-muted/80 whitespace-nowrap shrink-0">
             разбивка ориентировочная
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <div className="flex items-center bg-subtle rounded-lg p-0.5 border border-line">
             <button
               type="button"
@@ -294,7 +303,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       </div>
 
       {/* Pages Desk Viewport */}
-      <div className="flex-1 overflow-y-auto p-6 md:p-10 flex flex-col items-center gap-8 bg-desk scroll-smooth">
+      <div className="flex-1 overflow-auto p-6 md:p-10 flex flex-col items-center gap-8 bg-desk scroll-smooth">
         {pages.map((page) => (
           <div
             key={page.id}
@@ -332,59 +341,38 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                         {safeText(titleConfig.university)}
                       </div>
                       <div className="pt-3 space-y-0.5 text-[12pt] leading-snug">
-                        {titleConfig.institute && <div>{safeText(titleConfig.institute)}</div>}
-                        {titleConfig.faculty && <div>{safeText(titleConfig.faculty)}</div>}
-                        {titleConfig.department && <div>{safeText(titleConfig.department)}</div>}
+                        {titleModel.institute && <div>{titleModel.institute}</div>}
+                        {titleModel.faculty && <div>{titleModel.faculty}</div>}
+                        {titleModel.needsFacultySpacer && (
+                          <div className="h-[1.25em]" aria-hidden="true" />
+                        )}
+                        {titleModel.department && <div>{titleModel.department}</div>}
                       </div>
                     </div>
 
                     <div className="my-12 space-y-3">
                       <div className="text-[14pt] uppercase tracking-wide">
-                        {safeText(titleConfig.workType)}
+                        {titleModel.workType}
                       </div>
                       <div className="text-[14pt] font-bold max-w-lg mx-auto leading-snug">
-                        «{safeText(titleConfig.topic)}»
+                        {titleModel.topicText}
                       </div>
-                      <div className="pt-2 space-y-0.5 text-[12pt] leading-snug">
-                        {titleConfig.direction && <div>{safeText(titleConfig.direction)}</div>}
-                        {titleConfig.educationLevel && <div>{safeText(titleConfig.educationLevel)}</div>}
-                        {titleConfig.profile && <div>{safeText(titleConfig.profile)}</div>}
-                      </div>
+                      {titleModel.subtitleLines.length > 0 && (
+                        <div className="pt-2 space-y-0.5 text-[12pt] leading-snug">
+                          {titleModel.subtitleLines.map((subLine, sIdx) => (
+                            <div key={sIdx}>{subLine}</div>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     <div className="text-[12pt] space-y-2.5 my-6 text-left">
-                      <div className="flex justify-between items-baseline gap-2">
-                        <span>
-                          Студент
-                          {titleConfig.studentGroup
-                            ? ` гр. ${safeText(titleConfig.studentGroup)}`
-                            : ''}{' '}
-                          ______________________
-                        </span>
-                        <span className="shrink-0">{safeText(titleConfig.studentName)}</span>
-                      </div>
-                      <div className="flex justify-between items-baseline gap-2">
-                        <span>
-                          Руководитель
-                          {titleConfig.supervisorTitle
-                            ? ` (${safeText(titleConfig.supervisorTitle)})`
-                            : ''}{' '}
-                          _____________
-                        </span>
-                        <span className="shrink-0">{safeText(titleConfig.supervisorName)}</span>
-                      </div>
-                      {titleConfig.consultantName && (
-                        <div className="flex justify-between items-baseline gap-2">
-                          <span>Консультант (при наличии) __________________</span>
-                          <span className="shrink-0">{safeText(titleConfig.consultantName)}</span>
+                      {titleModel.sigRows.map((row, rIdx) => (
+                        <div key={rIdx} className="flex justify-between items-baseline gap-2">
+                          <span>{row.left}</span>
+                          <span className="shrink-0">{row.right}</span>
                         </div>
-                      )}
-                      {titleConfig.normocontrolName && (
-                        <div className="flex justify-between items-baseline gap-2">
-                          <span>Нормоконтролер (при наличии) _____________</span>
-                          <span className="shrink-0">{safeText(titleConfig.normocontrolName)}</span>
-                        </div>
-                      )}
+                      ))}
                     </div>
 
                     <div className="text-[12pt] pt-6">
@@ -452,13 +440,17 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                       }
 
                       case 'paragraph': {
+                        const noIndent = !!(block.isFormulaExplanation || block.isContinuation);
+                        const displayText = block.isFormulaExplanation
+                          ? formatFormulaExplanation(block.text)
+                          : block.text;
                         return (
                           <p
                             key={bIdx}
-                            className="indent-[1.25cm] leading-[1.5] text-[14pt] text-justify text-black m-0"
+                            className={`${noIndent ? 'indent-0' : 'indent-[1.25cm]'} leading-[1.5] text-[14pt] text-justify text-black m-0`}
                           >
                             <FormattedInlineText
-                              text={block.text}
+                              text={displayText}
                               citationMap={parseResult.citationMap}
                             />
                           </p>

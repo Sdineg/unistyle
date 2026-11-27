@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Modal } from '../UI/Modal';
 import { ProjectAssetItem, TitlePageConfig } from '../../types/document';
 import { parseUploadedTitleDocx } from '../../core/titlePageParser';
+import { formatPersonName } from '../../core/personName';
 import { sanitizeHtml } from '../../core/sanitizeHtml';
 import { apiDeleteAsset, apiUploadTitleDocx } from '../../api/client';
 import { FileUp, Edit3, Trash2, Check, FileCheck, Loader2 } from 'lucide-react';
@@ -120,7 +121,7 @@ export const TitlePageModal: React.FC<TitlePageModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title="Титульный лист (СТО СГАУ 02068410-004-2018)"
-      subtitle="Шаблон Приложения А Самарского университета или загрузка готовой страницы .docx"
+      subtitle="Шаблон титульного листа Самарского университета (Приложение А к СТО) или загрузка готовой страницы .docx"
       maxWidth="2xl"
     >
       <div className="space-y-4">
@@ -356,8 +357,15 @@ export const TitlePageModal: React.FC<TitlePageModalProps> = ({
                       type="text"
                       value={formData.studentName}
                       onChange={(e) => handleFieldChange('studentName', e.target.value)}
+                      placeholder="И. И. Иванов или полное ФИО"
                       className="w-full px-3 py-1.5 bg-canvas border border-line rounded-lg text-xs text-ink"
                     />
+                    {formData.studentName.trim() &&
+                      formatPersonName(formData.studentName, 'initials-first') !== formData.studentName.trim() && (
+                        <div className="text-[10px] text-muted mt-0.5">
+                          На титульнике: {formatPersonName(formData.studentName, 'initials-first')}
+                        </div>
+                      )}
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-ink mb-1">Группа:</label>
@@ -377,8 +385,16 @@ export const TitlePageModal: React.FC<TitlePageModalProps> = ({
                       type="text"
                       value={formData.supervisorName}
                       onChange={(e) => handleFieldChange('supervisorName', e.target.value)}
+                      placeholder="П. П. Петров или полное ФИО"
                       className="w-full px-3 py-1.5 bg-canvas border border-line rounded-lg text-xs text-ink"
                     />
+                    {formData.supervisorName.trim() &&
+                      formatPersonName(formData.supervisorName, 'initials-first') !==
+                        formData.supervisorName.trim() && (
+                        <div className="text-[10px] text-muted mt-0.5">
+                          На титульнике: {formatPersonName(formData.supervisorName, 'initials-first')}
+                        </div>
+                      )}
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-ink mb-1">Степень, звание:</label>
@@ -398,7 +414,7 @@ export const TitlePageModal: React.FC<TitlePageModalProps> = ({
                       type="text"
                       value={formData.consultantName || ''}
                       onChange={(e) => handleFieldChange('consultantName', e.target.value)}
-                      placeholder="Сидоров С. С."
+                      placeholder="С. С. Сидоров"
                       className="w-full px-3 py-1.5 bg-canvas border border-line rounded-lg text-xs text-ink"
                     />
                   </div>
@@ -408,7 +424,7 @@ export const TitlePageModal: React.FC<TitlePageModalProps> = ({
                       type="text"
                       value={formData.normocontrolName || ''}
                       onChange={(e) => handleFieldChange('normocontrolName', e.target.value)}
-                      placeholder="Кузнецов К. К."
+                      placeholder="К. К. Кузнецов"
                       className="w-full px-3 py-1.5 bg-canvas border border-line rounded-lg text-xs text-ink"
                     />
                   </div>

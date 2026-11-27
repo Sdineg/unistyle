@@ -115,4 +115,31 @@ describe('parseCsvTable', () => {
     expect(table.titleExplicit).toBe(true);
     expect(table.headers).toEqual(['A', 'B']);
   });
+
+  it('автоопределяет табуляцию (TSV из Excel) при запятых внутри ячеек', () => {
+    const markdown = [
+      ':::table [title="TSV-данные"]',
+      'Показатель\tЗначение\tАвтор',
+      'Коэффициент\t1,25\tИванов, И. И.',
+      ':::',
+    ].join('\n');
+    const table = parseCsvTable(markdown, 1);
+    expect(table.headers).toEqual(['Показатель', 'Значение', 'Автор']);
+    expect(table.rows).toEqual([['Коэффициент', '1,25', 'Иванов, И. И.']]);
+  });
+
+  it('поддерживает явный атрибут delimiter="tab" и многострочные ячейки TSV', () => {
+    const markdown = [
+      ':::table [title="TSV", delimiter="tab"]',
+      'Колонка 1\tКолонка 2',
+      'А\t"Строка 1',
+      'Строка 2"',
+      ':::',
+    ].join('\n');
+    const table = parseCsvTable(markdown, 1);
+    expect(table.headers).toEqual(['Колонка 1', 'Колонка 2']);
+    expect(table.rows[0]?.[0]).toBe('А');
+    expect(table.rows[0]?.[1]).toContain('Строка 1');
+    expect(table.rows[0]?.[1]).toContain('Строка 2');
+  });
 });

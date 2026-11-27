@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Document, Packer, Paragraph } from 'docx';
 import JSZip from 'jszip';
 
-import { latexToDocxMath } from '../latexToOmml';
+import { latexToDocxMath, sanitizeLatexInput } from '../latexToOmml';
 import { parseMarkdownToDocument } from '../parser';
 import { generateDocxDocument } from '../docxExporter';
 import { DEFAULT_MARKDOWN } from '../../data/defaultDocument';
@@ -102,5 +102,60 @@ describe('latexToOmml', () => {
     // En-dashes normalized in body XML
     expect(docXml).toContain('\u2013');
     expect(docXml).not.toContain('\u2014');
+  });
+
+  it('sanitizeLatexInput очищает окружения equation, label, tag и внешние $$', () => {
+    const raw = String.raw`\begin{equation}\label{eq:1}\tag{1}
+$$E = m c^2$$
+\end{equation}`;
+    expect(sanitizeLatexInput(raw)).toBe('E = m c^2');
+  });
+
+  it('DOCX-экспорт соблюдает правила ВКР, пояснения "где" и разбиения 30-строчной таблицы', async () => {
+    const rows = Array.from({ length: 30 }, (_, idx) => `${idx + 1}, Значение ${idx + 1}`).join(
+      '\n'
+    );
+    const md = [
+      '# РАЗДЕЛ',
+      '',
+      '$$E = m c^2$$',
+      '',
+      'Где: $E$ - энергия.',
+      '',
+      ':::table [title="Длинная таблица"]',
+      '№, Значение',
+      rows,
+      ':::',
+    ].join('\n');
+
+    const vkrTitle = {
+      ...DEFAULT_TITLE_PAGE,
+      enabled: true,
+      workType: 'ВЫПУСКНАЯ КВАЛИФИКАЦИОННАЯ РАБОТА',
+      educationLevel: 'Бакалавриат',
+      direction: '09.03.01 Информатика',
+      faculty: '',
+      topic: 'Разработка сервиса',
+      studentName: 'Иванов Иван Иванович',
+      supervisorName: 'Силантьев Андрей Вячеславович',
+    };
+
+    const parsed = parseMarkdownToDocument(md);
+    const blob = await generateDocxDocument(parsed, vkrTitle, TEST_SETTINGS);
+    const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+    const docXml = await zip.file('word/document.xml')!.async('string');
+
+    expect(docXml).toContain('ВЫПУСКНАЯ КВАЛИФИКАЦИОННАЯ РАБОТА');
+    expect(docXml).toContain('по программе бакалавриата');
+    expect(docXml).toContain('Обучающийся');
+    expect(docXml).toContain('Научный руководитель ВКР');
+    expect(docXml).toContain('И. И. Иванов');
+    expect(docXml).toContain('А. В. Силантьев');
+    expect(docXml).not.toContain('«Разработка сервиса»');
+
+    expect(docXml).toContain('STOFormulaExplanation');
+    expect(docXml).toContain('Продолжение таблицы 1');
+    expect(docXml).toContain('<w:cantSplit/>');
+    expect(docXml).toContain('<w:tblHeader/>');
   });
 });

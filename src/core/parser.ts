@@ -1,11 +1,14 @@
 import {
   ParsedBlock,
   HeadingBlock,
+  ParagraphBlock,
+  TableBlock,
   ListItem,
   BibSource,
 } from '../types/document';
 import { parseCsvTable } from './csvTableParser';
 import { parseBibBlock } from './bibEngine';
+import { formatFormulaExplanation } from './typography';
 
 // Allowed Russian letters for appendices per STO 02068410-004-2018 p. 5.10.6 (excluding Ё, З, Й, О, Ч, Ь, Ъ, Ы)
 const STO_APPENDIX_LETTERS = [
@@ -96,6 +99,101 @@ function collectFencedBlock(
 }
 
 const PAGE_CAPACITY_LINES = 34;
+const CHARS_PER_LINE = 85;
+const MIN_PARAGRAPH_HEAD_CHARS = 150;
+const MIN_PARAGRAPH_TAIL_CHARS = 70;
+const PROTECTED_INLINE_RE =
+  /\$\$[\s\S]*?\$\$|(?<!\\)\$(?!\s)[^$\n]+?(?<!\s)\$(?!\d)|`[^`\n]+`|\*\*\*[^*\n]+?\*\*\*|\*\*[^*\n]+?\*\*|\*[^*\s\n](?:[^*\n]*?[^*\s\n])?\*|\[[^\]]+\]\([^)]+\)/g;
+
+export function estimateTableRowLines(row: string[], colCount: number): number {
+  const safeCols = Math.max(1, colCount);
+  const charsPerCellLine = Math.max(14, Math.floor(72 / safeCols));
+  let maxWrapped = 1;
+  for (const cell of row) {
+    const len = (cell || '').trim().length;
+    if (len > charsPerCellLine) {
+      maxWrapped = Math.max(maxWrapped, Math.ceil(len / charsPerCellLine));
+    }
+  }
+  return maxWrapped === 1 ? 1.5 : maxWrapped * 1.15;
+}
+
+function findSafeSpaceBreaks(text: string): number[] {
+  const protectedRanges: Array<[number, number]> = [];
+  PROTECTED_INLINE_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = PROTECTED_INLINE_RE.exec(text)) !== null) {
+    protectedRanges.push([m.index, m.index + m[0].length]);
+  }
+
+  const breaks: number[] = [];
+  let rangeIdx = 0;
+  for (let idx = 0; idx < text.length; idx++) {
+    while (rangeIdx < protectedRanges.length && idx >= protectedRanges[rangeIdx][1]) {
+      rangeIdx++;
+    }
+    if (
+      text[idx] === ' ' &&
+      !(
+        rangeIdx < protectedRanges.length &&
+        idx >= protectedRanges[rangeIdx][0] &&
+        idx < protectedRanges[rangeIdx][1]
+      )
+    ) {
+      breaks.push(idx);
+    }
+  }
+  return breaks;
+}
+
+function splitParagraphToFit(
+  block: ParagraphBlock,
+  availableLines: number,
+  force: boolean
+): { head: ParagraphBlock; tail: ParagraphBlock } | null {
+  const text = block.text;
+  if (!text) return null;
+
+  const targetChars = Math.max(CHARS_PER_LINE, (availableLines - 1) * CHARS_PER_LINE);
+  const breaks = findSafeSpaceBreaks(text);
+  if (breaks.length === 0) return null;
+
+  let splitPos = -1;
+  for (let k = breaks.length - 1; k >= 0; k--) {
+    const pos = breaks[k];
+    if (pos > targetChars) continue;
+    const headLen = text.slice(0, pos).trimEnd().length;
+    const tailLen = text.slice(pos + 1).trimStart().length;
+    if (!headLen || !tailLen) continue;
+    if (!force && (headLen < MIN_PARAGRAPH_HEAD_CHARS || tailLen < MIN_PARAGRAPH_TAIL_CHARS)) {
+      continue;
+    }
+    splitPos = pos;
+    break;
+  }
+
+  if (splitPos === -1 && force) {
+    for (const pos of breaks) {
+      const headLen = text.slice(0, pos).trimEnd().length;
+      const tailLen = text.slice(pos + 1).trimStart().length;
+      if (headLen > 0 && tailLen > 0) {
+        splitPos = pos;
+        break;
+      }
+    }
+  }
+
+  if (splitPos === -1) return null;
+
+  const headText = text.slice(0, splitPos).trimEnd();
+  const tailText = text.slice(splitPos + 1).trimStart();
+  if (!headText || !tailText) return null;
+
+  return {
+    head: { ...block, text: headText },
+    tail: { type: 'paragraph', text: tailText, isContinuation: true },
+  };
+}
 
 /**
  * Rough line estimate used for A4 pagination preview. Deliberately approximate:
@@ -106,17 +204,23 @@ export function estimateBlockLines(block: ParsedBlock, headingCount = 0): number
     case 'heading':
       return 3;
     case 'paragraph':
-      return Math.max(1, Math.ceil((block.text || '').length / 85) + 1);
+      return Math.max(1, Math.ceil((block.text || '').length / CHARS_PER_LINE) + 1);
     case 'bullet-list':
     case 'numbered-list': {
       if (!block.items.length) return 1;
       return block.items.reduce(
-        (sum, item) => sum + Math.max(1, Math.ceil((item.text || '').length / 85)),
+        (sum, item) => sum + Math.max(1, Math.ceil((item.text || '').length / CHARS_PER_LINE)),
         0
       );
     }
-    case 'table':
-      return 2 + (block.rows?.length || 0) * 1.5;
+    case 'table': {
+      const colCount = block.headers?.length || 1;
+      const rowsHeight = (block.rows || []).reduce(
+        (sum, row) => sum + estimateTableRowLines(row, colCount),
+        0
+      );
+      return 2 + rowsHeight;
+    }
     case 'figure':
       return 14;
     case 'formula':
@@ -140,9 +244,9 @@ export interface PaginatedBlocks {
 }
 
 /**
- * Splits parsed blocks into approximate A4 pages. Blocks are never split.
- * The page number of the first content page depends on whether the title page
- * is enabled (page 2) or not (page 1).
+ * Splits parsed blocks into approximate A4 pages, splitting overflowing
+ * paragraphs (outside inline math/formatting spans) and multi-page tables
+ * with "Продолжение таблицы N" chunks.
  */
 export function paginateBlocks(blocks: ParsedBlock[], titleEnabled: boolean): PaginatedBlocks {
   const pages: ParsedBlock[][] = [];
@@ -170,7 +274,6 @@ export function paginateBlocks(blocks: ParsedBlock[], titleEnabled: boolean): Pa
 
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
-    const lines = estimateBlockLines(block, headingCount);
     const pageHasOnlyHeadings =
       current.length > 0 && current.every((item) => item.type === 'heading');
 
@@ -181,13 +284,139 @@ export function paginateBlocks(blocks: ParsedBlock[], titleEnabled: boolean): Pa
     const shareWithHeading =
       pageHasOnlyHeadings &&
       (block.type === 'toc' || block.type === 'appendix' || block.type === 'bibliography');
-    // Never orphan a heading on an almost empty page: let the first meaningful
-    // block share the page even if the rough estimate slightly overflows.
-    const keepHeadingWithFirstBlock = pageHasOnlyHeadings && !isNewPageTrigger(block);
 
     if (isNewPageTrigger(block) && current.length > 0 && !shareWithHeading) {
       flushPage();
     }
+
+    if (block.type === 'paragraph') {
+      let pending: ParagraphBlock | null = block;
+      while (pending) {
+        const chunkLines = estimateBlockLines(pending, headingCount);
+        const hasHeadingOnly =
+          current.length > 0 && current.every((item) => item.type === 'heading');
+        const remaining = PAGE_CAPACITY_LINES - usedLines;
+
+        if (usedLines + chunkLines <= PAGE_CAPACITY_LINES) {
+          current.push(pending);
+          usedLines += chunkLines;
+          break;
+        }
+
+        const shouldStartOnNextPage =
+          current.length > 0 &&
+          !hasHeadingOnly &&
+          (remaining < 3 || (chunkLines <= PAGE_CAPACITY_LINES && remaining < 5));
+
+        if (shouldStartOnNextPage) {
+          flushPage();
+          continue;
+        }
+
+        const availableForSplit = Math.max(2, PAGE_CAPACITY_LINES - usedLines);
+        const forceSplit = hasHeadingOnly || chunkLines > PAGE_CAPACITY_LINES;
+        const split = splitParagraphToFit(pending, availableForSplit, forceSplit);
+        if (!split) {
+          if (current.length > 0 && !hasHeadingOnly) {
+            flushPage();
+          }
+          current.push(pending);
+          usedLines += chunkLines;
+          break;
+        }
+
+        current.push(split.head);
+        flushPage();
+        pending = split.tail;
+      }
+      continue;
+    }
+
+    if (block.type === 'table' && block.rows.length > 0) {
+      const tableOverhead = 3;
+      const rowHeights = block.rows.map((row) =>
+        estimateTableRowLines(row, block.headers.length)
+      );
+      const totalRowsHeight = rowHeights.reduce((sum, h) => sum + h, 0);
+      const totalLines = tableOverhead + totalRowsHeight;
+
+      if (usedLines + totalLines <= PAGE_CAPACITY_LINES) {
+        current.push(block);
+        usedLines += totalLines;
+        continue;
+      }
+
+      const minStartLines =
+        tableOverhead +
+        (rowHeights[0] ?? 1.5) +
+        (rowHeights.length > 1 ? rowHeights[1] : 0);
+      if (current.length > 0 && !pageHasOnlyHeadings) {
+        const remaining = PAGE_CAPACITY_LINES - usedLines;
+        if (
+          (totalLines <= PAGE_CAPACITY_LINES && usedLines > 12) ||
+          remaining < minStartLines
+        ) {
+          flushPage();
+        }
+      }
+
+      if (usedLines + totalLines <= PAGE_CAPACITY_LINES) {
+        current.push(block);
+        usedLines += totalLines;
+        continue;
+      }
+
+      let rowIdx = 0;
+      let chunkIdx = 0;
+      while (rowIdx < block.rows.length) {
+        const allowKeepWithHeading = chunkIdx === 0 && pageHasOnlyHeadings;
+        if (
+          usedLines + tableOverhead + rowHeights[rowIdx] > PAGE_CAPACITY_LINES &&
+          current.length > 0 &&
+          !allowKeepWithHeading
+        ) {
+          flushPage();
+        }
+
+        const availForRows = Math.max(
+          rowHeights[rowIdx],
+          PAGE_CAPACITY_LINES - usedLines - tableOverhead
+        );
+        let takenHeight = 0;
+        const startIdx = rowIdx;
+        while (
+          rowIdx < block.rows.length &&
+          (rowIdx === startIdx || takenHeight + rowHeights[rowIdx] <= availForRows)
+        ) {
+          takenHeight += rowHeights[rowIdx];
+          rowIdx++;
+        }
+
+        const chunkRows = block.rows.slice(startIdx, rowIdx);
+        const chunkBlock: TableBlock =
+          chunkIdx === 0
+            ? { ...block, rows: chunkRows }
+            : {
+                ...block,
+                id: `${block.id}-cont-${chunkIdx}`,
+                rows: chunkRows,
+                isContinuation: true,
+              };
+        current.push(chunkBlock);
+        usedLines += tableOverhead + takenHeight;
+        chunkIdx++;
+
+        if (rowIdx < block.rows.length) {
+          flushPage();
+        }
+      }
+      continue;
+    }
+
+    const lines = estimateBlockLines(block, headingCount);
+    // Never orphan a heading on an almost empty page: let the first meaningful
+    // block share the page even if the rough estimate slightly overflows.
+    const keepHeadingWithFirstBlock = pageHasOnlyHeadings && !isNewPageTrigger(block);
 
     if (
       !followsRenderedHeading &&
@@ -479,9 +708,16 @@ export function parseMarkdownToDocument(markdown: string): ParseResult {
       i++;
     }
 
+    const paraText = paragraphLines.join(' ').trim();
+    const prevBlock = blocks[blocks.length - 1];
+    const isFormulaExplanation =
+      !!prevBlock &&
+      prevBlock.type === 'formula' &&
+      /^где(?=$|[\s,:;—–-])/i.test(paraText);
     blocks.push({
       type: 'paragraph',
-      text: paragraphLines.join(' ').trim(),
+      text: isFormulaExplanation ? formatFormulaExplanation(paraText) : paraText,
+      ...(isFormulaExplanation ? { isFormulaExplanation: true } : {}),
     });
   }
 

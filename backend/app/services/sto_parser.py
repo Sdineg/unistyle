@@ -68,6 +68,18 @@ def normalize_dashes(text: str) -> str:
     return "".join(parts)
 
 
+def format_formula_explanation(text: str) -> str:
+    """Normalize 'где ...' formula explanation punctuation per STO without altering math spans."""
+    if not text:
+        return text
+    normalized_lead = re.sub(r"^где\s*[:,]?\s+", "где ", text.strip(), flags=re.IGNORECASE)
+    normalized = normalize_dashes(normalized_lead)
+    parts = _DASH_SEGMENT_RE.split(normalized)
+    for idx in range(0, len(parts), 2):
+        parts[idx] = re.sub(r"([ \t])-(?=[ \t])", lambda m: f"{m.group(1)}{_EN_DASH}", parts[idx])
+    return "".join(parts)
+
+
 def is_excluded_from_toc(heading_text: str) -> bool:
     """Return True if a heading is excluded from the TOC (РЕФЕРАТ, АННОТАЦИЯ, СОДЕРЖАНИЕ)."""
     return heading_text.strip().rstrip(".").upper() in _TOC_EXCLUDED_HEADINGS
@@ -117,17 +129,235 @@ def format_toc_title(text: str, is_structural: bool = False) -> str:  # noqa: AR
     return "".join(out_chunks)
 
 
+_PATRONYMIC_RE = re.compile(
+    r"(?:ович|евич|ич|овна|евна|ична|инична|оглы|кызы)$",
+    re.IGNORECASE,
+)
+_SURNAME_SUFFIX_RE = re.compile(
+    r"(?:ов|ова|ев|ева|ёв|ёва|ин|ина|ын|ына|ский|ская|цкий|цкая|ой|ая|ий|их|ых|енко|ко|ук|юк|дзе|швили|ян|идзе)$",
+    re.IGNORECASE,
+)
+
+
+def _is_initial_token(token: str) -> bool:
+    clean = token.rstrip(".")
+    if not clean:
+        return False
+    if token.endswith(".") and len(clean) <= 2:
+        return True
+    return len(clean) == 1 and bool(re.match(r"^[А-ЯЁA-Z]$", clean, re.IGNORECASE))
+
+
+def _to_initial(token: str) -> str:
+    clean = token.strip().rstrip(".")
+    if not clean:
+        return ""
+    return f"{clean[0].upper()}."
+
+
+def format_person_name(raw: str | None, order: str = "initials-first") -> str:
+    """Format Russian/Latin person name into 'И. О. Фамилия' or 'Фамилия И. О.'."""
+    clean = (raw or "").strip()
+    if not clean:
+        return ""
+    compact = re.sub(r"\s+", " ", clean)
+    compact = re.sub(r"([А-ЯЁA-Z]\.)(?=[А-ЯЁA-Z])", r"\1 ", compact)
+    tokens = [t for t in compact.split() if t]
+    if len(tokens) < 2:
+        return clean
+
+    flags = [_is_initial_token(t) for t in tokens]
+    surname = ""
+    initials: list[str] = []
+
+    if flags[0]:
+        idx = 0
+        while idx < len(tokens) and flags[idx]:
+            idx += 1
+        initials = [t for t in (_to_initial(x) for x in tokens[:idx]) if t]
+        surname = " ".join(tokens[idx:])
+    elif flags[-1]:
+        idx = len(tokens)
+        while idx > 0 and flags[idx - 1]:
+            idx -= 1
+        surname = " ".join(tokens[:idx])
+        initials = [t for t in (_to_initial(x) for x in tokens[idx:]) if t]
+    elif len(tokens) >= 3:
+        if _PATRONYMIC_RE.search(tokens[-1]):
+            surname = tokens[0]
+            initials = [t for t in (_to_initial(x) for x in tokens[1:]) if t]
+        elif _PATRONYMIC_RE.search(tokens[1]):
+            surname = " ".join(tokens[2:])
+            initials = [t for t in (_to_initial(x) for x in tokens[:2]) if t]
+        else:
+            surname = tokens[0]
+            initials = [t for t in (_to_initial(x) for x in tokens[1:]) if t]
+    else:
+        first, second = tokens[0], tokens[1]
+        if _SURNAME_SUFFIX_RE.search(second) and not _SURNAME_SUFFIX_RE.search(first):
+            surname = second
+            initials = [_to_initial(first)]
+        else:
+            surname = first
+            initials = [_to_initial(second)]
+
+    if not surname or not initials:
+        return clean
+
+    init_str = " ".join(initials)
+    return f"{surname} {init_str}" if order == "surname-first" else f"{init_str} {surname}"
+
+
+def build_title_render_model(title_cfg: dict[str, Any]) -> dict[str, Any]:
+    """Compute unified title page text rows and VKR rules shared across renderers."""
+    institute = str(title_cfg.get("institute") or "").strip()
+    faculty = str(title_cfg.get("faculty") or "").strip()
+    department = str(title_cfg.get("department") or "").strip()
+    work_type = str(title_cfg.get("workType") or "КУРСОВАЯ РАБОТА").strip()
+    raw_topic = str(title_cfg.get("topic") or "Тема работы").strip()
+    direction = str(title_cfg.get("direction") or "").strip()
+    edu_level = str(title_cfg.get("educationLevel") or "").strip()
+    profile = str(title_cfg.get("profile") or "").strip()
+    student_group = str(title_cfg.get("studentGroup") or "").strip()
+    supervisor_title = str(title_cfg.get("supervisorTitle") or "").strip()
+
+    is_vkr = bool(
+        re.search(r"выпускная\s+квалификационная|магистерская\s+диссертация", work_type, re.IGNORECASE)
+    )
+    clean_topic = re.sub(r'^[«"„]+|[»"“]+$', "", raw_topic).strip() or raw_topic
+    topic_text = clean_topic if is_vkr else f"«{clean_topic}»"
+
+    subtitle_lines: list[str] = []
+    if is_vkr:
+        prog_line = ""
+        if re.search(r"бакалавр", edu_level, re.IGNORECASE):
+            prog_line = "по программе бакалавриата"
+        elif re.search(r"магистр", edu_level, re.IGNORECASE):
+            prog_line = "по программе магистратуры"
+        elif re.search(r"специали", edu_level, re.IGNORECASE):
+            prog_line = "по программе специалитета"
+        elif edu_level:
+            prog_line = edu_level
+
+        if prog_line and direction and not direction.lower().startswith("по программе"):
+            subtitle_lines.append(f"{prog_line} {direction}")
+        elif direction:
+            subtitle_lines.append(direction)
+        elif prog_line:
+            subtitle_lines.append(prog_line)
+        if profile:
+            subtitle_lines.append(profile)
+    else:
+        for part in (direction, edu_level, profile):
+            if part:
+                subtitle_lines.append(part)
+
+    student_name = format_person_name(str(title_cfg.get("studentName") or "И. О. Фамилия"), "initials-first")
+    supervisor_name = format_person_name(str(title_cfg.get("supervisorName") or "И. О. Фамилия"), "initials-first")
+    consultant_name = format_person_name(str(title_cfg.get("consultantName") or ""), "initials-first")
+    normocontrol_name = format_person_name(str(title_cfg.get("normocontrolName") or ""), "initials-first")
+
+    if is_vkr:
+        sig_rows = [
+            (
+                f"Обучающийся{(' гр. ' + student_group) if student_group else ''} _________________________",
+                student_name,
+            ),
+            (
+                f"Научный руководитель ВКР{(', ' + supervisor_title) if supervisor_title else ''} ______________",
+                supervisor_name,
+            ),
+        ]
+        if consultant_name:
+            sig_rows.append(("Консультант _____________________", consultant_name))
+        if normocontrol_name:
+            sig_rows.append(("Нормоконтролер ________________", normocontrol_name))
+    else:
+        sig_rows = [
+            (
+                f"Студент{(' гр. ' + student_group) if student_group else ''} _________________________",
+                student_name,
+            ),
+            (
+                f"Руководитель{(' (' + supervisor_title + ')') if supervisor_title else ''} ______________",
+                supervisor_name,
+            ),
+        ]
+        if consultant_name:
+            sig_rows.append(("Консультант (при наличии) _____________________", consultant_name))
+        if normocontrol_name:
+            sig_rows.append(("Нормоконтролер (при наличии) ________________", normocontrol_name))
+
+    return {
+        "is_vkr": is_vkr,
+        "institute": institute,
+        "faculty": faculty,
+        "department": department,
+        "needs_faculty_spacer": bool(not faculty and institute and department),
+        "work_type": work_type.upper(),
+        "topic_text": topic_text,
+        "subtitle_lines": subtitle_lines,
+        "sig_rows": sig_rows,
+    }
+
+
+def normalize_csv_delimiter_attr(raw: str | None) -> str | None:
+    val = (raw or "").strip().lower()
+    if not val:
+        return None
+    if val in ("tab", "\\t", "tsv", "\t"):
+        return "\t"
+    if val in (";", "semicolon"):
+        return ";"
+    if val in (",", "comma"):
+        return ","
+    return None
+
+
+def parse_table_delimiter_attr(header_line: str) -> str | None:
+    m = re.search(r'delimiter=["\']([^"\']+)["\']', header_line, re.IGNORECASE)
+    return normalize_csv_delimiter_attr(m.group(1)) if m else None
+
+
 def detect_csv_delimiter(sample: str) -> str:
-    """Detect ',' or ';' CSV delimiter; fall back to the more frequent one."""
+    """Detect '\\t', ';', or ',' CSV/TSV delimiter; ignore quoted delimiters."""
     text = sample.strip("\n")
     if not text.strip():
         return ","
+    in_quotes = False
+    comma_count = 0
+    semi_count = 0
+    tab_count = 0
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == '"':
+            if in_quotes and i + 1 < len(text) and text[i + 1] == '"':
+                i += 2
+                continue
+            in_quotes = not in_quotes
+        elif not in_quotes:
+            if ch == "\n":
+                if tab_count > 0 or comma_count > 0 or semi_count > 0:
+                    break
+            elif ch == "\t":
+                tab_count += 1
+            elif ch == ",":
+                comma_count += 1
+            elif ch == ";":
+                semi_count += 1
+        i += 1
+
+    if tab_count > 0 and tab_count >= semi_count and tab_count >= comma_count:
+        return "\t"
+    if semi_count > comma_count:
+        return ";"
+    if comma_count > semi_count:
+        return ","
     try:
-        return csv.Sniffer().sniff(text, delimiters=",;").delimiter
+        return csv.Sniffer().sniff(text, delimiters=",;\t").delimiter
     except csv.Error:
-        pass
-    first_line = text.splitlines()[0] if text.splitlines() else text
-    return ";" if first_line.count(";") > first_line.count(",") else ","
+        return ","
 
 
 _FENCE_OPENERS = (
@@ -534,6 +764,7 @@ def _parse_table_block(block_lines: list[str], table_number: int) -> dict[str, A
                 (candidate.startswith("#") or candidate.startswith("//"))
                 and "," not in candidate
                 and ";" not in candidate
+                and "\t" not in candidate
             ):
                 comment_title = (
                     candidate[2:].strip()
@@ -547,8 +778,8 @@ def _parse_table_block(block_lines: list[str], table_number: int) -> dict[str, A
             break
 
     csv_text = "\n".join(csv_lines)
-    delimiter = detect_csv_delimiter(csv_text)
-    reader = csv.reader(io.StringIO(csv_text), delimiter=delimiter, skipinitialspace=True)
+    delimiter = parse_table_delimiter_attr(header_line) or detect_csv_delimiter(csv_text)
+    reader = csv.reader(io.StringIO(csv_text), delimiter=delimiter, skipinitialspace=(delimiter != "\t"))
     parsed_rows = [[cell.strip() for cell in row] for row in reader if any(c.strip() for c in row)]
 
     headers = parsed_rows[0] if parsed_rows else []
@@ -804,7 +1035,20 @@ def parse_markdown_to_sto(markdown: str) -> ParsedDocument:
             para_lines.append(nxt_s)
             i += 1
 
-        doc.blocks.append({"type": "paragraph", "text": " ".join(para_lines)})
+        para_text = " ".join(para_lines).strip()
+        prev_block = doc.blocks[-1] if doc.blocks else None
+        is_formula_explanation = bool(
+            prev_block
+            and prev_block.get("type") == "formula"
+            and re.match(r"^где\b", para_text, re.IGNORECASE)
+        )
+        block_dict: dict[str, Any] = {
+            "type": "paragraph",
+            "text": format_formula_explanation(para_text) if is_formula_explanation else para_text,
+        }
+        if is_formula_explanation:
+            block_dict["is_formula_explanation"] = True
+        doc.blocks.append(block_dict)
 
     # Order bibliography entries by first appearance of [@key] in text (STO 5.9.1)
     mention_order: list[str] = []

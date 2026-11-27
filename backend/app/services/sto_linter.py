@@ -13,11 +13,29 @@ from app.services.sto_parser import (
     detect_csv_delimiter,
     normalize_dashes,
     parse_markdown_to_sto,
+    parse_table_delimiter_attr,
 )
 
 FORBIDDEN_RU_LETTERS = {"Ё", "З", "Й", "О", "Ч", "Ь", "Ъ", "Ы"}
 _LIST_ITEM_RE = re.compile(r"^(\s*)([-*•—]|(?:\d+|[а-яёa-z])[\.\)])\s+(.*)$", re.IGNORECASE)
 _ALPHA_MARKER_RE = re.compile(r"^([а-яё])\)$", re.IGNORECASE)
+_TABLE_REF_RE = re.compile(r"(?:таблиц[а-яё]*|табл\.)\s*(?:№\s*)?(\d+(?:\s*(?:[–\-]|,|и)\s*\d+)*)", re.IGNORECASE)
+_FIGURE_REF_RE = re.compile(r"(?:рисунк[а-яё]*|рис\.)\s*(?:№\s*)?(\d+(?:\s*(?:[–\-]|,|и)\s*\d+)*)", re.IGNORECASE)
+
+
+def _collect_referenced_numbers(prose: str, pattern: re.Pattern[str]) -> set[int]:
+    nums: set[int] = set()
+    for match in pattern.finditer(prose):
+        tail = match.group(1)
+        range_m = re.match(r"^(\d+)\s*[–\-]\s*(\d+)$", tail)
+        if range_m:
+            a, b = int(range_m.group(1)), int(range_m.group(2))
+            if a <= b and b - a <= 50:
+                nums.update(range(a, b + 1))
+                continue
+        for token in re.findall(r"\d+", tail):
+            nums.add(int(token))
+    return nums
 # Conservative whitelist for safe first-word lowercasing in autofix. Anything else
 # (proper nouns such as «Москва», abbreviations) is left untouched.
 _SAFE_LOWERCASE_FIRST_WORDS = frozenset(
@@ -91,7 +109,7 @@ def _advance_quote_state(line: str, in_quotes: bool = False, delimiter: str | No
             i += 1
             continue
 
-        if at_field_start and ch in (" ", "\t"):
+        if at_field_start and (ch == " " or (ch == "\t" and delimiter != "\t")):
             i += 1
             continue
 
@@ -101,7 +119,7 @@ def _advance_quote_state(line: str, in_quotes: bool = False, delimiter: str | No
             i += 1
             continue
 
-        is_delim = ch == delimiter if delimiter else ch in (",", ";")
+        is_delim = ch == delimiter if delimiter else ch in (",", ";", "\t")
         if is_delim:
             at_field_start = True
             i += 1
@@ -118,11 +136,15 @@ def _is_comment_title_line(stripped: str) -> bool:
         (stripped.startswith("#") or stripped.startswith("//"))
         and "," not in stripped
         and ";" not in stripped
+        and "\t" not in stripped
     )
 
 
 def _detect_table_delimiter(lines: list[str], table_idx: int, has_explicit_title: bool) -> str:
-    """Detect ',' or ';' for an entire ``:::table`` block rather than row-by-row."""
+    """Detect '\\t', ',', or ';' for an entire ``:::table`` block rather than row-by-row."""
+    explicit_delim = parse_table_delimiter_attr(lines[table_idx])
+    if explicit_delim:
+        return explicit_delim
     sample_lines: list[str] = []
     skipped_comment = has_explicit_title
     for raw in lines[table_idx + 1 :]:
@@ -143,7 +165,7 @@ def _detect_table_delimiter(lines: list[str], table_idx: int, has_explicit_title
 
 def _parse_csv_cells(raw_line: str, delimiter: str | None = None) -> list[str]:
     sep = delimiter or detect_csv_delimiter(raw_line)
-    row = next(csv.reader([raw_line], delimiter=sep, skipinitialspace=True), [])
+    row = next(csv.reader([raw_line], delimiter=sep, skipinitialspace=(sep != "\t")), [])
     return [c.strip() for c in row]
 
 
@@ -253,6 +275,7 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
 
     state = _FenceState()
     table_lines: list[int] = []
+    figure_lines: list[int] = []
     last_heading_level = 0
     in_display_math = False
 
@@ -485,6 +508,7 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
         # 3. Figures (STO 6.1.8)
         fig_m = re.match(r"^!\[(.*?)\]\((.+)\)$", stripped)
         if fig_m:
+            figure_lines.append(idx + 1)
             title = fig_m.group(1).strip()
             if not title:
                 errors.append(
@@ -511,7 +535,23 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
                     }
                 )
 
-    # 4. Tables & Appendices
+    # 4. Tables, Figures & Appendices
+    prose_parts: list[str] = []
+    for block in parsed.blocks:
+        if block["type"] == "paragraph":
+            prose_parts.append(block.get("text", ""))
+        elif block["type"] == "list":
+            for item in block.get("items", []):
+                prose_parts.append(item.text)
+        elif block["type"] == "appendix":
+            if block.get("content"):
+                prose_parts.append(block["content"])
+
+    prose_text = "\n".join(prose_parts)
+    referenced_tables = _collect_referenced_numbers(prose_text, _TABLE_REF_RE)
+    referenced_figures = _collect_referenced_numbers(prose_text, _FIGURE_REF_RE)
+
+    seen_fig_idx = 0
     for block in parsed.blocks:
         if block["type"] == "table":
             t_num = block["table_number"]
@@ -527,6 +567,34 @@ def lint_markdown(markdown: str) -> list[dict[str, Any]]:
                 if 1 <= t_num <= len(table_lines):
                     issue["line"] = table_lines[t_num - 1]
                 errors.append(issue)
+            if t_num not in referenced_tables:
+                ref_issue: dict[str, Any] = {
+                    "id": f"err_tab_ref_{t_num}",
+                    "severity": "warning",
+                    "category": "tables",
+                    "title": f"Нет ссылки на таблицу {t_num} в тексте",
+                    "message": f"По СТО п. 6.2.1 на каждую таблицу должна быть дана ссылка в тексте документа (например, «в таблице {t_num}» или «(см. таблицу {t_num})»).",
+                    "ruleCode": "STO-6.2.1",
+                }
+                if 1 <= t_num <= len(table_lines):
+                    ref_issue["line"] = table_lines[t_num - 1]
+                errors.append(ref_issue)
+        elif block["type"] == "figure":
+            f_num = block["figure_number"]
+            line_no = figure_lines[seen_fig_idx] if seen_fig_idx < len(figure_lines) else None
+            seen_fig_idx += 1
+            if f_num not in referenced_figures:
+                fig_issue: dict[str, Any] = {
+                    "id": f"err_fig_ref_{f_num}",
+                    "severity": "warning",
+                    "category": "figures",
+                    "title": f"Нет ссылки на рисунок {f_num} в тексте",
+                    "message": f"По СТО п. 6.1.1 на каждый рисунок должна быть дана ссылка в тексте документа (например, «на рисунке {f_num}» или «(рисунок {f_num})»).",
+                    "ruleCode": "STO-6.1.1",
+                }
+                if line_no is not None:
+                    fig_issue["line"] = line_no
+                errors.append(fig_issue)
         elif block["type"] == "appendix":
             if block["letter"].upper() in FORBIDDEN_RU_LETTERS:
                 errors.append(

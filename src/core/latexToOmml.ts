@@ -481,8 +481,35 @@ class LatexParser {
   }
 }
 
+/**
+ * Strips document-level LaTeX wrappers (`\begin{equation}`, `\label{...}`, `\tag{...}`,
+ * outer `$$...$$`, `\[...\]`, `$...$`) that users frequently paste from papers/editors.
+ */
+export function sanitizeLatexInput(raw: string): string {
+  let cleaned = (raw || '').trim();
+  if (!cleaned) return '';
+
+  cleaned = cleaned
+    .replace(/\\begin\{(?:equation|align|gather|multline)\*?\}/gi, '')
+    .replace(/\\end\{(?:equation|align|gather|multline)\*?\}/gi, '')
+    .replace(/\\label\{[^}]*\}/g, '')
+    .replace(/\\tag\*?\{[^}]*\}/g, '')
+    .trim();
+
+  if (
+    (cleaned.startsWith('$$') && cleaned.endsWith('$$') && cleaned.length >= 4) ||
+    (cleaned.startsWith('\\[') && cleaned.endsWith('\\]') && cleaned.length >= 4)
+  ) {
+    cleaned = cleaned.slice(2, -2).trim();
+  } else if (cleaned.startsWith('$') && cleaned.endsWith('$') && cleaned.length >= 2) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+
+  return cleaned.replace(/\s*\n+\s*/g, ' ').trim();
+}
+
 export function latexToMathComponents(latex: string): MathComponent[] {
-  const cleaned = latex.trim();
+  const cleaned = sanitizeLatexInput(latex);
   if (!cleaned) return [new MathRun('\u200b')];
   try {
     const parsed = new LatexParser(cleaned).parseAll();
